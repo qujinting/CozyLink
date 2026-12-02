@@ -7,7 +7,8 @@ description = "CozyLink 局域网同步引擎"
 
 [lib]
 name = "cozylink_core"
-crate-type = ["rlib", "cdylib"]
+# 只作库被 CLI 与 FFI 静态链接：不需要单独的 cdylib，否则会编出一份没有导出符号的空 .so
+crate-type = ["rlib"]
 
 [dependencies]
 prost = { workspace = true }

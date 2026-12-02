@@ -25,7 +25,7 @@
 
 ## 3. 技术栈（已定稿，别再选型）
 
-Flutter 3.50 UI（dart:ffi，无 codegen）｜ Rust 1.100 核心（cdylib + 手写 C ABI/JSON）｜ tokio ｜ **TCP + TLS 1.3**（不是 QUIC）｜ mDNS（mdns-sd）｜ protobuf(prost) ｜ SQLite(rusqlite, WAL, FTS5 trigram) ｜ BLAKE3 ｜ XChaCha20-Poly1305 ｜ Ed25519
+Flutter 3.50 UI（dart:ffi，无 codegen）｜ Rust 1.100 核心（cdylib + 手写 C ABI/JSON）｜ tokio ｜ **TCP + TLS 1.3**（不是 QUIC，后端用 `ring` 非 aws-lc-rs）｜ mDNS（mdns-sd）｜ protobuf(prost) ｜ SQLite(rusqlite, WAL, FTS5 trigram) ｜ BLAKE3 ｜ XChaCha20-Poly1305 ｜ Ed25519
 
 ## 4. 现状（每轮更新）
 
@@ -48,12 +48,14 @@ Flutter 3.50 UI（dart:ffi，无 codegen）｜ Rust 1.100 核心（cdylib + 手�
 - `app/` Flutter 壳：首页（本机身份 + 空间列表 + 输码进群）、会话页（消息流 + 发送 + 手动同步）
 - `app/lib/native.dart` dart:ffi 绑定：请求返回 Future、事件走 Stream；`tool/ffi_smoke.dart` 无窗口跑通全链路
 - Android 侧：`MainActivity`（MulticastLock / 应用目录 / 保活开关）+ `KeepAliveService`（前台服务 + partial WakeLock）
+- **安卓已编译并实测通过**（APK 装进 API 37 模拟器）：身份生成、端口绑定 34343、`MulticastLock`、
+  输码进群（Argon2id）、发消息与时间线渲染、切后台起前台服务 + `PARTIAL_WAKE_LOCK`、回前台自动释放
 
 **未做**
 - `blob.fetch` / `transfer.list` 仍是 `not_implemented`（附件下载还没接进引擎）
 - 主动长连接（`peer.sync` 是一次性的；实时推送只发生在对端连入时）
 - 实时阶段传附件（现在实时阶段只跑事件帧，附件要另起会话）
-- Android 真机编译与验证（本机无 Android SDK/NDK，代码未编译过）
+- 两机联调（模拟器与宿主机 mDNS 不通，要有第二台设备或手填地址入口）
 - 二维码、托盘、安装包
 
 **测试**：46 passing（Rust），`cargo build` 与 `flutter analyze` 均零 warning。
@@ -78,6 +80,15 @@ cd app && flutter run -d windows
 cd app && dart run tool/ffi_smoke.dart   # 无窗口跑一遍 FFI
 ```
 
+```bash
+# 安卓（需要 ANDROID_HOME / ANDROID_NDK_HOME / JAVA_HOME；JDK 25 可用）
+export ANDROID_HOME=<sdk> ANDROID_NDK_HOME=<sdk>/ndk/28.2.13676358
+bash scripts/build-native.sh android      # 三 ABI 的 .so → app/android/app/src/main/jniLibs
+cd app && flutter build apk --debug
+# 离线/免 wrapper：GRADLE_BIN=<gradle 安装目录>/bin bash scripts/build-apk.sh debug
+adb install -r app/build/app/outputs/flutter-apk/app-debug.apk
+```
+
 **工具链：只记怎么找，不记在哪**
 
 - `command -v cargo`（PowerShell 用 `Get-Command cargo`）；找不到再试 `~/.cargo/bin`
@@ -98,6 +109,18 @@ cd app && dart run tool/ffi_smoke.dart   # 无窗口跑一遍 FFI
 9. **Flutter 3.50 把 material 拆到了 `material_ui`**，`package:flutter/material.dart` 会报 deprecated；新代码用 `package:material_ui/material_ui.dart`。
 10. **CMake 是多配置生成器**：`CMAKE_BUILD_TYPE` 在 configure 阶段是空的，用 `install(... CONFIGURATIONS Debug)` 或 `CMAKE_INSTALL_CONFIG_NAME`，否则永远走 else 分支。
 11. **Argon2 在 debug 下 1.1s**，已给依赖单独开 `opt-level=3`，降到 66ms。
+12. **`aws-lc-rs` 交叉编译到安卓要 CMake**（`aws-lc-sys`）。改用 `ring`：rustls 与 tokio-rustls 都设
+    `default-features = false, features = ["ring", ...]`，`transport.rs` 里 `crypto::ring::default_provider()`。
+13. **`cargo ndk` 必须在 workspace 目录里跑**，传 `--manifest-path` 会报 `Failed to load Cargo.toml`。
+14. **Gradle 不读 `http_proxy` 环境变量**（JVM 自有代理设置）。现象是"表面在跑、最后超时"，
+    报 `SocketException: 读取超时`；要传 `-Dhttps.proxyHost/-Dhttps.proxyPort`（`GRADLE_OPTS`）或用 TUN 模式。
+15. **代理切断 TLS 握手会被 Gradle 误报成协议问题**（"server may not support TLSv1.2/v1.3"）。
+    真实原因是连接被断，重跑即可，别去改 TLS 配置。
+16. **wrapper 只认 zip，不认解压后的目录**。想离线构建：把 zip 放进
+    `~/.gradle/wrapper/dists/<dist>/<url的MD5-base36>/`，gradlew 会直接解压不再下载。
+17. **debug APK 166 MB 是正常的**（debug 引擎 + Vulkan 校验层 + 三 ABI）。`-all` 与 `-bin` 的 Gradle 差 100 MB，用 `-bin`。
+18. **安卓上没有 Rust 日志**。Rust 的 `eprintln!` 不会进 logcat（未接 `android_logger`），排查引擎问题要靠
+    返回值/事件；接日志是待办。
 
 ## 7. 协议速查（改协议前必看）
 
@@ -132,6 +155,7 @@ cd app && dart run tool/ffi_smoke.dart   # 无窗口跑一遍 FFI
 - 2026-11-29 邀请码模型定稿（v0.5）；产出 `protos/cozylink.proto`、`core/migrations/0001_init.sql`
 - 2026-12-02 M0 协议层跑通：framing / TLS pin / 段摘要同步 / CLI 七命令，25 tests
 - 2026-12-02 新建本文件，确立"改完即更新"规则
+- 2026-12-02 安卓打通：rustls 换 ring 后端、三 ABI .so、APK 装进 API 37 模拟器验证进群/发消息/保活
 - 2026-12-02 Flutter 壳：dart:ffi 绑定 + 首页/会话页 + 输码进群；Android 前台服务保活（MulticastLock/WakeLock）；Windows 可构建
 - 2026-12-02 引擎接网络：监听 + 内嵌广播 + 会话/实时，`peer.sync`/`sync.now` 可用；拒收不可解密事件，46 tests
 - 2026-12-02 FFI 边界定稿：`app` 用例层 + `cozylink-ffi`（7 个 C 函数、JSON 信封），44 tests

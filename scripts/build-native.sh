@@ -35,10 +35,12 @@ case "$MODE" in
     : "${ANDROID_NDK_HOME:?请设置 ANDROID_NDK_HOME 指向 NDK 目录}"
     OUT="$ROOT/app/android/app/src/main/jniLibs"
     mkdir -p "$OUT"
+    # cargo-ndk 会替我们调 cargo，但它自己要求当前目录在 workspace 内，
+    # 传 --manifest-path 不生效（报 Failed to load Cargo.toml），所以必须 cd。
     # arm64 覆盖绝大多数真机，armeabi-v7a 留老设备，x86_64 给模拟器
-    cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 \
-      -o "$OUT" \
-      build --release --manifest-path "$CORE/Cargo.toml" -p cozylink-ffi
+    ( cd "$CORE" && cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 \
+        -o "$OUT" \
+        build --release -p cozylink-ffi )
     echo "已写入 $OUT"
     ;;
   *)

@@ -145,7 +145,7 @@ impl TlsIdentity {
 
     /// 服务端配置：要求客户端出示证书，并按其指纹校验
     pub fn server_config(&self, pin: PeerPin) -> Result<Arc<rustls::ServerConfig>> {
-        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        let provider = rustls::crypto::ring::default_provider();
 
         let cfg = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
             .with_protocol_versions(&[&rustls::version::TLS13])
@@ -159,7 +159,7 @@ impl TlsIdentity {
 
     /// 客户端配置：用指纹校验服务端，同时出示自己的证书
     pub fn client_config(&self, pin: PeerPin) -> Result<Arc<rustls::ClientConfig>> {
-        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        let provider = rustls::crypto::ring::default_provider();
 
         let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
             .with_protocol_versions(&[&rustls::version::TLS13])
