@@ -36,15 +36,15 @@ Flutter 3.50 UI ｜ Rust 1.100 核心（cdylib + flutter_rust_bridge）｜ tokio
 - `framing` 长度前缀帧（上限 1MiB）
 - `transport` TLS 1.3 + 双向证书指纹 pin
 - `sync` 段摘要 + 区间拉取，幂等可重连
+- `transfer` 单源分块传输：256 KiB/块、位图续传、BLAKE3 校验、可读错误码
 - CLI：`gen / space / init / selftest / serve / sync / demo`
 
 **未做**
-- 文件传输（BlobFetch/Chunk/Ack、位图续传、单源约束）
 - mDNS 自动发现（现为 `--addr` 手填）
 - 订阅式实时推送（现在是"每次会话同步一次"）
 - Flutter 壳、二维码、托盘、安装包
 
-**测试**：25 passing，`cargo build` 零 warning。
+**测试**：29 passing，`cargo build` 零 warning。
 
 ## 5. 怎么跑
 
@@ -86,9 +86,9 @@ cargo run -p cozylink-cli -- sync  <tmp>/b.db K7M9-XD4B --addr 127.0.0.1:47421
 
 ## 8. 待办（优先级）
 
-1. **P0 文件传输**：单源下载、1MiB 分块、位图续传、`SOURCE_OFFLINE/SOURCE_MISSING/HASH_MISMATCH`
-2. **P0 mDNS 发现**：`_cozylink._tcp`，TXT 只放 `space_id`（不放码）
-3. **P0 Flutter 壳**：会话列表 / 输入码进群 / 传输中心
+1. **P0 mDNS 发现**：`_cozylink._tcp`，TXT 只放 `space_id`（不放码）
+2. **P0 Flutter 壳**：会话列表 / 输入码进群 / 传输中心
+3. **P1 传输独立数据连接**：目前附件与控制帧共用一条 TLS 连接，大文件期间消息会排队
 4. P1 订阅式实时推送、媒体消息投影、二维码
 5. P2 离线包导出导入、托盘驻留
 
@@ -98,6 +98,7 @@ cargo run -p cozylink-cli -- sync  <tmp>/b.db K7M9-XD4B --addr 127.0.0.1:47421
 - 2026-11-29 邀请码模型定稿（v0.5）；产出 `protos/cozylink.proto`、`core/migrations/0001_init.sql`
 - 2026-12-02 M0 协议层跑通：framing / TLS pin / 段摘要同步 / CLI 七命令，25 tests
 - 2026-12-02 新建本文件，确立"改完即更新"规则
+- 2026-12-02 附件传输跑通：单源 256KiB 分块 + 位图续传 + 校验，demo 8MiB 92MiB/s，29 tests
 - 2026-12-02 建仓推送 `main`：README / LICENSE(Apache-2.0) / .gitignore / .gitattributes；`target/`、`*.db`、`.workbuddy/` 已忽略
 
 ## 10. 维护规则

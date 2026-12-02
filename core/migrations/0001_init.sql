@@ -168,6 +168,9 @@ CREATE TABLE IF NOT EXISTS transfer (
   updated_at    INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_transfer_state ON transfer(state, updated_at);
+-- 同一 blob 在同一对端同一方向上只应有一条记录，便于续传时定位
+CREATE UNIQUE INDEX IF NOT EXISTS idx_transfer_key
+  ON transfer(blob_hash, peer_device, direction);
 
 -- ---------------------------------------------------------------- 同步与杂项
 

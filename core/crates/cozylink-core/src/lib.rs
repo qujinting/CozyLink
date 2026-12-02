@@ -16,6 +16,7 @@ pub mod proto;
 pub mod space;
 pub mod store;
 pub mod sync;
+pub mod transfer;
 pub mod transport;
 
 pub use error::{Error, Result};

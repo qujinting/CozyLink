@@ -34,6 +34,24 @@ pub struct SegmentSummary {
     pub lamport_hi: u64,
 }
 
+/// 附件元数据（不含实体）
+#[derive(Debug, Clone)]
+pub struct BlobMeta {
+    pub size: u64,
+    pub mime: String,
+    pub name: String,
+    pub role: String,
+}
+
+/// 消息里的附件引用
+#[derive(Debug, Clone)]
+pub struct MediaRef {
+    pub blob_hash: Vec<u8>,
+    pub origin_device: Vec<u8>,
+    pub file_name: String,
+    pub size: u64,
+}
+
 fn row_to_event(r: &rusqlite::Row<'_>) -> rusqlite::Result<Event> {
     let parents_csv: String = r.get(6)?;
     let parents = if parents_csv.is_empty() {
@@ -333,6 +351,184 @@ impl Store {
             Some(Err(e)) => Err(e.into()),
             None => Ok(None),
         }
+    }
+
+    // ------------------------------------------------------------ 附件
+
+    pub fn upsert_blob(
+        &self,
+        hash: &[u8],
+        size: u64,
+        mime: &str,
+        name: &str,
+        role: &str,
+        width: u32,
+        height: u32,
+        blurhash: &str,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO blob(hash, size, mime, name, role, width, height, blurhash)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+             ON CONFLICT(hash) DO NOTHING",
+            params![
+                hash,
+                size as i64,
+                mime,
+                name,
+                role,
+                width as i64,
+                height as i64,
+                blurhash
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn register_blob_source(
+        &self,
+        hash: &[u8],
+        device_id: &[u8],
+        path: &std::path::Path,
+        present: bool,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO blob_source(blob_hash, device_id, local_path, present, checked_at)
+             VALUES (?1,?2,?3,?4,?5)
+             ON CONFLICT(blob_hash, device_id) DO UPDATE SET
+               local_path = excluded.local_path,
+               present = excluded.present,
+               checked_at = excluded.checked_at",
+            params![
+                hash,
+                device_id,
+                path.to_string_lossy(),
+                present as i32,
+                now_ms()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// 本机可提供的实体路径（present=1 且是本设备）
+    pub fn local_blob_path(
+        &self,
+        hash: &[u8],
+        self_device: &[u8],
+    ) -> Result<Option<std::path::PathBuf>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT local_path FROM blob_source
+             WHERE blob_hash = ?1 AND device_id = ?2 AND present = 1 AND local_path IS NOT NULL",
+        )?;
+        let mut rows = stmt.query_map(params![hash, self_device], |r| r.get::<_, String>(0))?;
+        match rows.next() {
+            Some(Ok(p)) => Ok(Some(std::path::PathBuf::from(p))),
+            Some(Err(e)) => Err(e.into()),
+            None => Ok(None),
+        }
+    }
+
+    pub fn blob_meta(&self, hash: &[u8]) -> Result<Option<BlobMeta>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT size, mime, name, role FROM blob WHERE hash = ?1")?;
+        let mut rows = stmt.query_map(params![hash], |r| {
+            Ok(BlobMeta {
+                size: r.get::<_, i64>(0)? as u64,
+                mime: r.get(1)?,
+                name: r.get(2)?,
+                role: r.get(3)?,
+            })
+        })?;
+        match rows.next() {
+            Some(Ok(m)) => Ok(Some(m)),
+            Some(Err(e)) => Err(e.into()),
+            None => Ok(None),
+        }
+    }
+
+    /// 本空间内的媒体消息（附件引用），用于"哪些还没下载"
+    pub fn media_messages(&self, space_id: &[u8]) -> Result<Vec<MediaRef>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT blob_hash, origin_device, file_name, blob_size
+             FROM message
+             WHERE space_id = ?1 AND blob_hash IS NOT NULL",
+        )?;
+        let rows = stmt
+            .query_map(params![space_id], |r| {
+                Ok(MediaRef {
+                    blob_hash: r.get(0)?,
+                    origin_device: r.get(1)?,
+                    file_name: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    size: r.get::<_, Option<i64>>(3)?.unwrap_or(0) as u64,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    // ------------------------------------------------------------ 传输状态
+
+    pub fn get_transfer_bitmap(
+        &self,
+        hash: &[u8],
+        peer: &[u8],
+        direction: &str,
+    ) -> Result<Option<Vec<u8>>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT bitmap FROM transfer
+             WHERE blob_hash = ?1 AND peer_device = ?2 AND direction = ?3",
+        )?;
+        let mut rows = stmt.query_map(params![hash, peer, direction], |r| {
+            r.get::<_, Option<Vec<u8>>>(0)
+        })?;
+        match rows.next() {
+            Some(Ok(v)) => Ok(v),
+            Some(Err(e)) => Err(e.into()),
+            None => Ok(None),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn put_transfer_state(
+        &self,
+        hash: &[u8],
+        peer: &[u8],
+        direction: &str,
+        total: u64,
+        done: u64,
+        bitmap: &[u8],
+        state: &str,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO transfer(id, blob_hash, peer_device, direction, total_bytes,
+                                  done_bytes, state, bitmap, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+             ON CONFLICT(blob_hash, peer_device, direction) DO UPDATE SET
+               done_bytes = excluded.done_bytes,
+               state = excluded.state,
+               bitmap = excluded.bitmap,
+               updated_at = excluded.updated_at",
+            params![
+                format!("{}-{}-{}", hex::encode(hash), hex::encode(peer), direction),
+                hash,
+                peer,
+                direction,
+                total as i64,
+                done as i64,
+                state,
+                bitmap,
+                now_ms()
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_transfer(&self, hash: &[u8], peer: &[u8], direction: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM transfer WHERE blob_hash = ?1 AND peer_device = ?2 AND direction = ?3",
+            params![hash, peer, direction],
+        )?;
+        Ok(())
     }
 
     // ------------------------------------------------------------ 设置

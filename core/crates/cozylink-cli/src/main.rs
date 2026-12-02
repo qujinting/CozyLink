@@ -185,6 +185,8 @@ fn make_ctx<'a>(
         home_id: home.to_vec(),
         device_name: name.to_string(),
         platform,
+        blobs_root: None,
+        wanted_blobs: Vec::new(),
     }
 }
 
@@ -196,23 +198,7 @@ fn say(
     home: [u8; 8],
     text: &str,
 ) -> Result<()> {
-    use rand::RngCore;
-    let seg_key = format!("segment:{}", space.space_id_hex());
-    let seg = match store.get_setting(&seg_key)? {
-        Some(h) => hex::decode(h)?,
-        None => {
-            let mut s = vec![0u8; 16];
-            rand::thread_rng().fill_bytes(&mut s);
-            store.put_setting(&seg_key, &hex::encode(&s))?;
-            s
-        }
-    };
-    store.ensure_segment(
-        &seg,
-        &space.space_id,
-        b"placeholder",
-        cozylink_core::store::now_ms(),
-    )?;
+    let seg = local_segment(store, space)?;
 
     let lamport = store.max_lamport(&space.space_id)? + 1;
     let ev = build(
@@ -233,6 +219,97 @@ fn say(
     Ok(())
 }
 
+/// 本机在该空间里使用的段：首次写入时随机生成并记住。
+/// 同一台设备的连续消息都落在同一段里，合并时才不会碎成多块。
+fn local_segment(store: &mut Store, space: &DerivedSpace) -> Result<Vec<u8>> {
+    use rand::RngCore;
+    let key = format!("segment:{}", space.space_id_hex());
+    let seg = match store.get_setting(&key)? {
+        Some(h) => hex::decode(h)?,
+        None => {
+            let mut s = vec![0u8; 16];
+            rand::thread_rng().fill_bytes(&mut s);
+            store.put_setting(&key, &hex::encode(&s))?;
+            s
+        }
+    };
+    store.ensure_segment(
+        &seg,
+        &space.space_id,
+        b"placeholder",
+        cozylink_core::store::now_ms(),
+    )?;
+    Ok(seg)
+}
+
+/// 写一条附件消息（事件里只带引用，实体留在本机）
+fn say_media(
+    store: &mut Store,
+    space: &DerivedSpace,
+    ident: &DeviceIdentity,
+    home: [u8; 8],
+    file: &Path,
+    hash: &[u8],
+) -> Result<()> {
+    let size = std::fs::metadata(file)?.len();
+    let name = file
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "file".into());
+    let mime = "application/octet-stream";
+
+    store.upsert_blob(hash, size, mime, &name, "original", 0, 0, "")?;
+    store.register_blob_source(hash, &ident.device_id(), file, true)?;
+
+    let seg = local_segment(store, space)?;
+
+    let payload = cozylink_core::proto::v1::MsgPayload {
+        body: Some(cozylink_core::proto::v1::msg_payload::Body::Media(
+            cozylink_core::proto::v1::MsgMedia {
+                blob_hash: hash.to_vec(),
+                size,
+                mime: mime.into(),
+                name: name.clone(),
+                origin_device: ident.device_id().to_vec(),
+                kind: cozylink_core::proto::v1::BlobKind::BlobFile as i32,
+                thumb_hash: vec![],
+                blurhash: String::new(),
+                width: 0,
+                height: 0,
+                reply_to: vec![],
+            },
+        )),
+    };
+
+    let lamport = store.max_lamport(&space.space_id)? + 1;
+    let ev = build(
+        &space.space_key,
+        ident,
+        EventDraft {
+            space_id: &space.space_id,
+            segment_id: &seg,
+            home_id: &home,
+            lamport,
+            ts_ms: cozylink_core::store::now_ms(),
+            etype: EventType::EventMessage,
+            payload,
+            parents: vec![],
+        },
+    )?;
+    store.insert_event(&ev)?;
+    store.insert_media_message(
+        &ev,
+        "file",
+        hash,
+        &[],
+        size as i64,
+        mime,
+        &name,
+        &ident.device_id(),
+    )?;
+    Ok(())
+}
+
 fn print_timeline(store: &Store, space: &DerivedSpace) {
     println!();
     println!("时间线（{}）", space.space_id_hex());
@@ -246,7 +323,12 @@ fn print_timeline(store: &Store, space: &DerivedSpace) {
             last = Some(r.segment_id.clone());
         }
         let who = &r.sender_device[..6.min(r.sender_device.len())];
-        println!("  [{:>6}] {:<6} {}", r.ts_ms % 100000, who, r.body);
+        let text = if r.body.is_empty() {
+            format!("[{}]", r.kind)
+        } else {
+            r.body.clone()
+        };
+        println!("  [{:>6}] {:<6} {}", r.ts_ms % 100000, who, text);
     }
 }
 
@@ -329,13 +411,17 @@ fn report(out: &Outcome) {
     println!("本次同步：拉取 {} 条，推送 {} 条", out.pulled, out.pushed);
 }
 
-/// 一个进程内起两端，走真实 TCP + TLS，互相 pin 指纹
+/// 一个进程内起两端，走真实 TCP + TLS，互相 pin 指纹。
+/// 覆盖：事件同步 + 附件引用 + 回源拉取（含校验与落盘）。
 async fn demo(code: &str, addr: &str) -> Result<()> {
     let space = space::derive(code)?;
     let tmp = std::env::temp_dir();
     let pid = std::process::id();
     let db_a = tmp.join(format!("cozylink-demo-a-{pid}.db"));
     let db_b = tmp.join(format!("cozylink-demo-b-{pid}.db"));
+    let blobs_b = tmp.join(format!("cozylink-demo-blobs-{pid}"));
+    let media = tmp.join(format!("cozylink-demo-media-{pid}.bin"));
+    let _ = std::fs::remove_dir_all(&blobs_b);
     for p in [&db_a, &db_b] {
         let _ = std::fs::remove_file(p);
     }
@@ -346,13 +432,20 @@ async fn demo(code: &str, addr: &str) -> Result<()> {
     let ident_b = load_identity(&mut store_b)?;
     let home_a = load_home(&mut store_a)?;
     let home_b = load_home(&mut store_b)?;
-
     store_a.ensure_space(&space, "A")?;
     store_b.ensure_space(&space, "B")?;
 
     say(&mut store_a, &space, &ident_a, home_a, "A：今晚吃火锅")?;
     say(&mut store_a, &space, &ident_a, home_a, "A：我买菜")?;
     say(&mut store_b, &space, &ident_b, home_b, "B：我加班，晚点到")?;
+
+    // 附件：8 MiB 文件，只在 A 的磁盘上
+    let size = 8 * 1024 * 1024;
+    let data: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+    std::fs::write(&media, &data)?;
+    drop(data);
+    let hash = cozylink_core::transfer::hash_file(&media).await?;
+    say_media(&mut store_a, &space, &ident_a, home_a, &media, &hash)?;
 
     let tls_a = TlsIdentity::from_seed(&ident_a.seed())?;
     let tls_b = TlsIdentity::from_seed(&ident_b.seed())?;
@@ -376,7 +469,10 @@ async fn demo(code: &str, addr: &str) -> Result<()> {
 
     let mut ctx_a = make_ctx(&mut store_a, &space, &ident_a, home_a, "A", 1);
     let mut ctx_b = make_ctx(&mut store_b, &space, &ident_b, home_b, "B", 2);
+    ctx_b.blobs_root = Some(blobs_b.clone());
+    ctx_b.wanted_blobs = vec![hash.clone()];
 
+    let started = Instant::now();
     let srv = async {
         let mut s = transport::accept(&listener, server_cfg).await?;
         sync::serve(&mut s, &mut ctx_a).await
@@ -385,8 +481,8 @@ async fn demo(code: &str, addr: &str) -> Result<()> {
         let mut s = transport::connect(&real_addr, client_cfg).await?;
         sync::drive(&mut s, &mut ctx_b).await
     };
-
     let (r1, r2) = tokio::join!(srv, cli);
+    let elapsed = started.elapsed();
     let (r1, r2) = (r1?, r2?);
     println!();
     println!("服务端 A：拉取 {} 推送 {}", r1.pulled, r1.pushed);
@@ -394,13 +490,32 @@ async fn demo(code: &str, addr: &str) -> Result<()> {
 
     print_timeline(&store_b, &space);
 
+    // 附件是否真的落到 B 的磁盘并校验通过
+    let local = store_b.local_blob_path(&hash, &ident_b.device_id())?;
+    let landed = local
+        .as_ref()
+        .and_then(|p| std::fs::metadata(p).ok())
+        .map(|m| m.len())
+        .unwrap_or(0);
+    println!();
+    println!(
+        "附件：{:.1} MiB，落盘 {} 字节，耗时 {:.2}s（{:.1} MiB/s）",
+        size as f64 / 1024.0 / 1024.0,
+        landed,
+        elapsed.as_secs_f64(),
+        size as f64 / 1024.0 / 1024.0 / elapsed.as_secs_f64()
+    );
+
     for (name, st) in [("A", &store_a), ("B", &store_b)] {
         let n = st.timeline(&space.space_id)?.len();
         let segs = st.segment_count(&space.space_id)?;
         println!("{name}：消息 {n} 条，段 {segs} 个");
-        if n != 3 || segs != 2 {
+        if n != 4 || segs != 2 {
             anyhow::bail!("{name} 同步结果不符：消息 {n}，段 {segs}");
         }
+    }
+    if landed != size as u64 {
+        anyhow::bail!("附件未正确落地：{landed} != {size}");
     }
     Ok(())
 }

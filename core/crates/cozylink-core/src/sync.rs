@@ -36,6 +36,10 @@ pub struct Ctx<'a> {
     pub home_id: Vec<u8>,
     pub device_name: String,
     pub platform: i32,
+    /// 附件落盘根目录；None 表示本次会话不传文件
+    pub blobs_root: Option<std::path::PathBuf>,
+    /// 客户端在同步完成后要回源拉取的附件（按顺序）
+    pub wanted_blobs: Vec<Vec<u8>>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -218,22 +222,22 @@ where
             })),
         )
         .await?;
-        if wants {
-            loop {
-                match read_one(stream).await?.body {
-                    Some(Body::Events(batch)) => {
-                        let more = batch.has_more;
-                        for ev in batch.events {
-                            if apply_event(ctx.store, space, ev)? {
-                                outcome.pulled += 1;
-                            }
-                        }
-                        if !more {
-                            break;
+        // 服务端必定回至少一帧，这里无条件读
+        let _ = wants;
+        loop {
+            match read_one(stream).await?.body {
+                Some(Body::Events(batch)) => {
+                    let more = batch.has_more;
+                    for ev in batch.events {
+                        if apply_event(ctx.store, space, ev)? {
+                            outcome.pulled += 1;
                         }
                     }
-                    other => return Err(unexpected("Events", other)),
+                    if !more {
+                        break;
+                    }
                 }
+                other => return Err(unexpected("Events", other)),
             }
         }
 
@@ -257,6 +261,36 @@ where
         )
         .await?;
     }
+
+    // ---------- 附件回源 ----------
+    // 设计约束：只有源设备能提供实体，所以这里只向本次连接的对端要
+    if let Some(root) = ctx.blobs_root.clone() {
+        let peer = remote_hello.device_id.clone();
+        let wanted = ctx.wanted_blobs.clone();
+        for hash in wanted {
+            let req = pb::BlobFetch {
+                blob_hash: hash.clone(),
+                role: pb::BlobRole::RoleOriginal as i32,
+                space_id: Vec::new(),
+            };
+            match crate::transfer::fetch_blob(stream, ctx.store, &ctx.device_id, &peer, &root, &req)
+                .await
+            {
+                Ok(_) => outcome.pulled += 1,
+                Err(e) => {
+                    // 单个附件失败不应中断会话
+                    eprintln!(
+                        "附件拉取失败 {}: {e}",
+                        hex::encode(&hash[..4.min(hash.len())])
+                    );
+                }
+            }
+        }
+    }
+
+    // 主动 close_notify，避免 Windows 上对端读到 RST(10053)
+    use tokio::io::AsyncWriteExt;
+    let _ = stream.shutdown().await;
 
     Ok(outcome)
 }
@@ -305,22 +339,22 @@ where
             })),
         )
         .await?;
-        if wants {
-            loop {
-                match read_one(stream).await?.body {
-                    Some(Body::Events(batch)) => {
-                        let more = batch.has_more;
-                        for ev in batch.events {
-                            if apply_event(ctx.store, space, ev)? {
-                                outcome.pulled += 1;
-                            }
-                        }
-                        if !more {
-                            break;
+        // 服务端必定回至少一帧，这里无条件读
+        let _ = wants;
+        loop {
+            match read_one(stream).await?.body {
+                Some(Body::Events(batch)) => {
+                    let more = batch.has_more;
+                    for ev in batch.events {
+                        if apply_event(ctx.store, space, ev)? {
+                            outcome.pulled += 1;
                         }
                     }
-                    other => return Err(unexpected("Events", other)),
+                    if !more {
+                        break;
+                    }
                 }
+                other => return Err(unexpected("Events", other)),
             }
         }
 
@@ -330,10 +364,25 @@ where
         }
     }
 
+    // ---------- 响应附件请求 ----------
+    loop {
+        match read_frame(stream).await {
+            Ok(Some(f)) => match f.body {
+                Some(Body::BlobFetch(req)) => {
+                    crate::transfer::serve_blob(stream, ctx.store, &ctx.device_id, &req).await?;
+                }
+                Some(Body::Error(_)) | None => break,
+                Some(_) => break,
+            },
+            _ => break, // 对端关闭或读错误，会话正常结束
+        }
+    }
+
     Ok(outcome)
 }
 
-/// 按请求区间把本地事件分批发出去
+/// 按请求区间把本地事件分批发出去。
+/// 约定：无论有没有事件，至少回一帧（`has_more=false`），否则对端会一直等。
 async fn send_ranges<S>(
     stream: &mut S,
     store: &Store,
@@ -344,45 +393,57 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let mut total = 0;
-    for range in &req.ranges {
+    let ranges = &req.ranges;
+
+    for (i, range) in ranges.iter().enumerate() {
+        let is_last_range = i + 1 == ranges.len();
         let mut from = range.from_lamport_exclusive;
+
+        // 预读一批，用来判断"还有没有下一帧"
+        let mut batch = store.events_since(&space.space_id, &range.segment_id, from, BATCH)?;
+
         loop {
-            let events = store.events_since(&space.space_id, &range.segment_id, from, BATCH)?;
-            if events.is_empty() {
-                break;
-            }
-            let last = events.last().map(|e| e.lamport).unwrap_or(from);
-            let more = events.len() == BATCH && last > from;
-            from = last;
-            total += events.len();
+            let last_lamport = batch.last().map(|e| e.lamport).unwrap_or(from);
+            let next = if batch.len() == BATCH {
+                store.events_since(&space.space_id, &range.segment_id, last_lamport, BATCH)?
+            } else {
+                Vec::new()
+            };
+            let has_more = !next.is_empty() || !is_last_range;
 
+            total += batch.len();
             write_frame(
                 stream,
                 &frame(Body::Events(pb::Events {
                     space_id: space.space_id.to_vec(),
-                    events,
-                    has_more: more,
+                    events: batch,
+                    has_more,
                 })),
             )
             .await?;
 
-            if !more {
+            if !has_more {
+                return Ok(total);
+            }
+            from = last_lamport;
+            batch = next;
+            if batch.is_empty() && !is_last_range {
+                // 本段没有更多，转到下一段
                 break;
             }
-        }
-        // 没有事件时也要回一帧，否则对端在等
-        if total == 0 {
-            write_frame(
-                stream,
-                &frame(Body::Events(pb::Events {
-                    space_id: space.space_id.to_vec(),
-                    events: vec![],
-                    has_more: false,
-                })),
-            )
-            .await?;
         }
     }
+
+    // 所有区间都为空：仍然回一帧终止
+    write_frame(
+        stream,
+        &frame(Body::Events(pb::Events {
+            space_id: space.space_id.to_vec(),
+            events: vec![],
+            has_more: false,
+        })),
+    )
+    .await?;
     Ok(total)
 }
 
@@ -449,6 +510,8 @@ mod tests {
             home_id: vec![9; 8],
             device_name: "A".into(),
             platform: 1,
+            blobs_root: None,
+            wanted_blobs: Vec::new(),
         };
         let mut ctx_b = Ctx {
             store: b,
@@ -457,6 +520,8 @@ mod tests {
             home_id: vec![8; 8],
             device_name: "B".into(),
             platform: 2,
+            blobs_root: None,
+            wanted_blobs: Vec::new(),
         };
 
         let (srv, cli) = tokio::join!(serve(&mut ca, &mut ctx_a), drive(&mut cb, &mut ctx_b));
