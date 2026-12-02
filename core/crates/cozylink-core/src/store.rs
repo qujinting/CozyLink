@@ -1,0 +1,461 @@
+//! SQLite 持久化。
+//!
+//! 关键约定：`event` 是唯一事实来源，`message` 是解密后的投影。
+//! 展示顺序由 `segment` 决定：段间按 `start_ts`，段内按 `ts_ms` / `lamport`。
+//! 这样同码合并时是"整段拼接"，不会把两段无关对话交错。
+
+use rusqlite::{params, Connection};
+use std::path::Path;
+
+use crate::error::Result;
+use crate::proto::v1::Event;
+use crate::space::DerivedSpace;
+
+const MIGRATION: &str = include_str!("../../../migrations/0001_init.sql");
+
+pub struct Store {
+    conn: Connection,
+}
+
+#[derive(Debug, Clone)]
+pub struct TimelineRow {
+    pub segment_id: Vec<u8>,
+    pub segment_start_ts: i64,
+    pub ts_ms: i64,
+    pub kind: String,
+    pub body: String,
+    pub sender_device: String,
+}
+
+/// 段水位：同步时用来算差异
+#[derive(Debug, Clone)]
+pub struct SegmentSummary {
+    pub segment_id: Vec<u8>,
+    pub lamport_hi: u64,
+}
+
+fn row_to_event(r: &rusqlite::Row<'_>) -> rusqlite::Result<Event> {
+    let parents_csv: String = r.get(6)?;
+    let parents = if parents_csv.is_empty() {
+        Vec::new()
+    } else {
+        parents_csv
+            .split(',')
+            .filter_map(|s| hex::decode(s).ok())
+            .collect()
+    };
+    Ok(Event {
+        id: r.get(0)?,
+        space_id: r.get(1)?,
+        segment_id: r.get(2)?,
+        author_device: r.get(3)?,
+        author_home: r.get(4)?,
+        lamport: r.get::<_, i64>(5)? as u64,
+        parents,
+        r#type: r.get(7)?,
+        payload: r.get(8)?,
+        nonce: r.get(9)?,
+        sig: r.get(10)?,
+        ts_ms: r.get(11)?,
+    })
+}
+
+impl Store {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let conn = Connection::open(path)?;
+        Self::prepare(conn)
+    }
+
+    pub fn open_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        Self::prepare(conn)
+    }
+
+    fn prepare(conn: Connection) -> Result<Self> {
+        conn.pragma_update(None, "journal_mode", "WAL").ok();
+        conn.pragma_update(None, "synchronous", "NORMAL").ok();
+        conn.execute_batch(MIGRATION)?;
+        Ok(Self { conn })
+    }
+
+    pub fn table_count(&self) -> Result<i64> {
+        let n = self.conn.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type='table'",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(n)
+    }
+
+    /// 写入（或补齐）一个空间
+    pub fn ensure_space(&self, d: &DerivedSpace, name: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO space(id, code_norm, name, created_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(id) DO NOTHING",
+            params![&d.space_id[..], d.normalized, name, now_ms(),],
+        )?;
+        Ok(())
+    }
+
+    pub fn ensure_segment(
+        &self,
+        segment_id: &[u8],
+        space_id: &[u8],
+        genesis_event: &[u8],
+        start_ts: i64,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO segment(id, space_id, genesis_event, start_ts, event_count)
+             VALUES (?1, ?2, ?3, ?4, 0)
+             ON CONFLICT(id) DO NOTHING",
+            params![segment_id, space_id, genesis_event, start_ts],
+        )?;
+        Ok(())
+    }
+
+    /// 幂等写入事件。返回 false 表示已存在（同步时重复收到）
+    pub fn insert_event(&mut self, ev: &Event) -> Result<bool> {
+        let parents = ev
+            .parents
+            .iter()
+            .map(hex::encode)
+            .collect::<Vec<_>>()
+            .join(",");
+
+        let n = self.conn.execute(
+            "INSERT INTO event(id, space_id, segment_id, author_device, author_home,
+                               lamport, parents, type, payload, nonce, sig, ts_ms, received_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
+             ON CONFLICT(id) DO NOTHING",
+            params![
+                &ev.id,
+                &ev.space_id,
+                &ev.segment_id,
+                &ev.author_device,
+                &ev.author_home,
+                ev.lamport as i64,
+                parents,
+                ev.r#type,
+                &ev.payload,
+                &ev.nonce,
+                &ev.sig,
+                ev.ts_ms,
+                now_ms(),
+            ],
+        )?;
+
+        if n > 0 {
+            self.conn.execute(
+                "UPDATE segment SET event_count = event_count + 1,
+                                   end_ts = max(coalesce(end_ts, 0), ?2)
+                 WHERE id = ?1",
+                params![&ev.segment_id, ev.ts_ms],
+            )?;
+        }
+        Ok(n > 0)
+    }
+
+    /// 消息投影。文本类事件才有 body。
+    pub fn insert_message(&self, ev: &Event, kind: &str, body: Option<&str>) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO message(event_id, space_id, segment_id, sender_home, sender_device,
+                                 kind, body, ts_ms)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+             ON CONFLICT(event_id) DO NOTHING",
+            params![
+                &ev.id,
+                &ev.space_id,
+                &ev.segment_id,
+                &ev.author_home,
+                &ev.author_device,
+                kind,
+                body,
+                ev.ts_ms,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// 带附件引用的消息投影
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_media_message(
+        &self,
+        ev: &Event,
+        kind: &str,
+        blob_hash: &[u8],
+        thumb_hash: &[u8],
+        size: i64,
+        mime: &str,
+        file_name: &str,
+        origin_device: &[u8],
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO message(event_id, space_id, segment_id, sender_home, sender_device,
+                                 kind, blob_hash, thumb_hash, blob_size, mime, file_name,
+                                 origin_device, ts_ms)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
+             ON CONFLICT(event_id) DO NOTHING",
+            params![
+                &ev.id,
+                &ev.space_id,
+                &ev.segment_id,
+                &ev.author_home,
+                &ev.author_device,
+                kind,
+                blob_hash,
+                thumb_hash,
+                size,
+                mime,
+                file_name,
+                origin_device,
+                ev.ts_ms,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// 按"段间整块、段内顺序"返回时间线
+    pub fn timeline(&self, space_id: &[u8]) -> Result<Vec<TimelineRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT m.segment_id, s.start_ts, m.ts_ms, m.kind,
+                    coalesce(m.body, ''), hex(m.sender_device)
+             FROM message m
+             JOIN segment s ON s.id = m.segment_id
+             WHERE m.space_id = ?1
+             ORDER BY s.start_ts ASC, m.ts_ms ASC, m.rowid ASC",
+        )?;
+
+        let rows = stmt
+            .query_map(params![space_id], |r| {
+                Ok(TimelineRow {
+                    segment_id: r.get(0)?,
+                    segment_start_ts: r.get(1)?,
+                    ts_ms: r.get(2)?,
+                    kind: r.get(3)?,
+                    body: r.get(4)?,
+                    sender_device: r.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn segment_count(&self, space_id: &[u8]) -> Result<i64> {
+        let n = self.conn.query_row(
+            "SELECT count(*) FROM segment WHERE space_id = ?1",
+            params![space_id],
+            |r| r.get(0),
+        )?;
+        Ok(n)
+    }
+
+    /// 只保留本地最近一次 lamport，用于新事件递增
+    pub fn max_lamport(&self, space_id: &[u8]) -> Result<u64> {
+        // coalesce 保证空表也返回 0，避免 NULL 触发 InvalidColumnType
+        let v: i64 = self.conn.query_row(
+            "SELECT coalesce(max(lamport), 0) FROM event WHERE space_id = ?1",
+            params![space_id],
+            |r| r.get(0),
+        )?;
+        Ok(v as u64)
+    }
+
+    pub fn insert_text_event(&mut self, ev: &Event, body: &str) -> Result<()> {
+        if self.insert_event(ev)? {
+            self.insert_message(ev, "text", Some(body))?;
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ 增量同步
+
+    /// 每个段当前的水位（最高 lamport）。同步时只交换这个，不交换事件 id。
+    pub fn summary(&self, space_id: &[u8]) -> Result<Vec<SegmentSummary>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT s.id, coalesce(max(e.lamport), 0)
+             FROM segment s
+             LEFT JOIN event e ON e.segment_id = s.id
+             WHERE s.space_id = ?1
+             GROUP BY s.id
+             ORDER BY s.start_ts ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![space_id], |r| {
+                Ok(SegmentSummary {
+                    segment_id: r.get(0)?,
+                    lamport_hi: r.get::<_, i64>(1)? as u64,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// 取某段中 lamport 大于水位的事件，按 lamport 升序
+    pub fn events_since(
+        &self,
+        space_id: &[u8],
+        segment_id: &[u8],
+        from_lamport_exclusive: u64,
+        limit: usize,
+    ) -> Result<Vec<Event>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, space_id, segment_id, author_device, author_home,
+                    lamport, parents, type, payload, nonce, sig, ts_ms
+             FROM event
+             WHERE space_id = ?1 AND segment_id = ?2 AND lamport > ?3
+             ORDER BY lamport ASC
+             LIMIT ?4",
+        )?;
+        let rows = stmt
+            .query_map(
+                params![
+                    space_id,
+                    segment_id,
+                    from_lamport_exclusive as i64,
+                    limit as i64
+                ],
+                row_to_event,
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn get_event(&self, id: &[u8]) -> Result<Option<Event>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, space_id, segment_id, author_device, author_home,
+                    lamport, parents, type, payload, nonce, sig, ts_ms
+             FROM event WHERE id = ?1",
+        )?;
+        let mut rows = stmt.query_map(params![id], row_to_event)?;
+        match rows.next() {
+            Some(Ok(ev)) => Ok(Some(ev)),
+            Some(Err(e)) => Err(e.into()),
+            None => Ok(None),
+        }
+    }
+
+    // ------------------------------------------------------------ 设置
+
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT value FROM setting WHERE key = ?1")?;
+        let mut rows = stmt.query_map(params![key], |r| r.get::<_, String>(0))?;
+        match rows.next() {
+            Some(Ok(v)) => Ok(Some(v)),
+            Some(Err(e)) => Err(e.into()),
+            None => Ok(None),
+        }
+    }
+
+    pub fn put_setting(&self, key: &str, value: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO setting(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+}
+
+pub fn now_ms() -> i64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crypto::DeviceIdentity;
+    use crate::event::{build, text_payload, EventDraft};
+    use crate::proto::v1::EventType;
+    use crate::space::derive;
+
+    #[test]
+    fn migration_applies() {
+        let s = Store::open_memory().unwrap();
+        let n = s.table_count().unwrap();
+        assert!(n > 15, "表数量异常：{n}");
+    }
+
+    #[test]
+    fn segment_merge_orders_blocks_not_interleaved() {
+        let st = derive("K7M9XD4B").unwrap();
+        let ident = DeviceIdentity::generate();
+        let home = [1u8; 8];
+
+        let mut store = Store::open_memory().unwrap();
+        store.ensure_space(&st, "家").unwrap();
+
+        // 段 A：10:00 起，两条
+        store
+            .ensure_segment(b"segA", &st.space_id, b"eA0", 1000)
+            .unwrap();
+        // 段 B：10:10 起（绝对时间与 A 重叠），一条
+        store
+            .ensure_segment(b"segB", &st.space_id, b"eB0", 1600)
+            .unwrap();
+
+        let mk = |seg: &'static [u8], body: &str, ts: i64, lamport: u64| EventDraft {
+            space_id: &st.space_id,
+            segment_id: seg,
+            home_id: &home,
+            lamport,
+            ts_ms: ts,
+            etype: EventType::EventMessage,
+            payload: text_payload(body, None),
+            parents: vec![],
+        };
+
+        for (seg, body, ts) in [
+            (b"segA" as &[u8], "A-10:00", 1000i64),
+            (b"segA", "A-10:30", 2800),
+            (b"segB", "B-10:10", 1600),
+        ] {
+            let mut d = mk(seg, body, ts, ts as u64);
+            d.ts_ms = ts;
+            let ev = build(&st.space_key, &ident, d).unwrap();
+            store.insert_text_event(&ev, body).unwrap();
+        }
+
+        let tl = store.timeline(&st.space_id).unwrap();
+        let bodies: Vec<_> = tl.iter().map(|r| r.body.as_str()).collect();
+
+        // 段间整块拼接：B 虽然 10:10 早于 A 的 10:30，但整段排在 A 之后
+        assert_eq!(bodies, vec!["A-10:00", "A-10:30", "B-10:10"]);
+        assert_eq!(store.segment_count(&st.space_id).unwrap(), 2);
+    }
+
+    #[test]
+    fn insert_event_is_idempotent() {
+        let st = derive("K7M9XD4B").unwrap();
+        let ident = DeviceIdentity::generate();
+        let home = [2u8; 8];
+        let mut store = Store::open_memory().unwrap();
+        store.ensure_space(&st, "家").unwrap();
+        store.ensure_segment(b"seg", &st.space_id, b"g", 1).unwrap();
+
+        let ev = build(
+            &st.space_key,
+            &ident,
+            EventDraft {
+                space_id: &st.space_id,
+                segment_id: b"seg",
+                home_id: &home,
+                lamport: 1,
+                ts_ms: 10,
+                etype: EventType::EventMessage,
+                payload: text_payload("hi", None),
+                parents: vec![],
+            },
+        )
+        .unwrap();
+
+        assert!(store.insert_event(&ev).unwrap(), "首次写入应为 true");
+        assert!(!store.insert_event(&ev).unwrap(), "重复写入应为 false");
+    }
+}

@@ -1,0 +1,15 @@
+# Rust
+/core/target/
+
+# 本地运行产物
+*.db
+*.db-shm
+*.db-wal
+*.log
+
+# Agent 本地数据（交接内容以 AGENTS.md 为准）
+.workbuddy/
+
+# OS
+.DS_Store
+Thumbs.db

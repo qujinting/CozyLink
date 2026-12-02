@@ -1,0 +1,107 @@
+# AGENTS.md — CozyLink 开发交接
+
+给任何接手本项目的 AI / 人。**改完代码就更新第 4 节和第 9 节，各一行，别写小作文。**
+需求细节看 `docs/01-需求规格.md`，技术决策看 `docs/02-技术选型.md`；本文件只做快速索引与红线。
+
+## 1. 一句话
+
+局域网内多设备同步 + 直传工具（Win + Android）。**不是 IM，不常驻，不走公网。**
+
+## 2. 硬约束（违反即方向错，先看这里再动手）
+
+| # | 约束 | 原因 |
+|---|---|---|
+| 1 | 无服务端、无守护进程。Rust 核心是同进程 cdylib，关窗即退出 | 用户明确不要常驻服务 |
+| 2 | 纯局域网，不做公网中继 | 定位就是替代"平板↔手机"的本地互联 |
+| 3 | **邀请码 = 群身份 + 群密钥**（`space_id=BLAKE3(code)`，`key=Argon2id(code)`） | 免密钥分发、免审批、离线可建群 |
+| 4 | 同码自动合并，**按段整块拼接**，不按时间戳交错 | 否则会拼出没发生过的对话 |
+| 5 | 附件只同步引用，下载**必须回源设备** | 单源可信，避免副本争议 |
+| 6 | 图片缩略图例外：自动拉取（≤64KB） | 体验底线 |
+| 7 | 新设备同步全量历史（不含附件实体） | 换机即完整 |
+| 8 | 单空间 ≤100 人 | 已确认 |
+| 9 | 许可证 Apache-2.0 | 已确认 |
+| 10 | 1:1 私聊 = 双人空间（随机长码，不展示） | 复用一套协议 |
+
+## 3. 技术栈（已定稿，别再选型）
+
+Flutter 3.50 UI ｜ Rust 1.100 核心（cdylib + flutter_rust_bridge）｜ tokio ｜ **TCP + TLS 1.3**（不是 QUIC）｜ mDNS 待接 ｜ protobuf(prost) ｜ SQLite(rusqlite, WAL, FTS5 trigram) ｜ BLAKE3 ｜ XChaCha20-Poly1305 ｜ Ed25519
+
+## 4. 现状（每轮更新）
+
+**已完成（M0 协议层跑通）**
+- `space` 邀请码派生（归一化 + Crockford 纠错 + Argon2id）
+- `crypto` 设备身份、事件加解密（aad 绑定 space_id）
+- `event` 规范化字节 → id → 签名 → 验签
+- `store` 迁移内嵌、幂等写事件、段排序时间线、FTS（trigram）
+- `framing` 长度前缀帧（上限 1MiB）
+- `transport` TLS 1.3 + 双向证书指纹 pin
+- `sync` 段摘要 + 区间拉取，幂等可重连
+- CLI：`gen / space / init / selftest / serve / sync / demo`
+
+**未做**
+- 文件传输（BlobFetch/Chunk/Ack、位图续传、单源约束）
+- mDNS 自动发现（现为 `--addr` 手填）
+- 订阅式实时推送（现在是"每次会话同步一次"）
+- Flutter 壳、二维码、托盘、安装包
+
+**测试**：25 passing，`cargo build` 零 warning。
+
+## 5. 怎么跑
+
+```bash
+cd core
+export PATH="$HOME/.cargo/bin:$PATH"        # rustup 默认落点；不确定就先探测
+cargo test
+cargo run -p cozylink-cli -- demo K7M9-XD4B # 单进程双端，真实 TCP+TLS
+
+# 双进程（db 路径用临时目录占位，别照抄）
+cargo run -p cozylink-cli -- serve <tmp>/a.db K7M9-XD4B --addr 127.0.0.1:47421
+cargo run -p cozylink-cli -- sync  <tmp>/b.db K7M9-XD4B --addr 127.0.0.1:47421
+```
+
+**工具链：只记怎么找，不记在哪**
+
+- `command -v cargo`（PowerShell 用 `Get-Command cargo`）；找不到再试 `~/.cargo/bin`
+- 同上探测 `flutter` / `dart`；**查不到就问用户，不要猜盘符**
+- `protoc` 不用装，`protoc-bin-vendored` 已内置
+- 新开的终端可能继承旧 PATH，`command -v` 找不到而用户说已装时，用 `Get-Command` / 注册表 USER PATH 再确认一次
+
+## 6. 已知坑（踩过，别重复）
+
+1. **Ed25519 OID 是 5 字节**（`06 03 2b 65 70`），不是 4。手写 DER 解析已废弃，统一用 `x509-parser`。
+2. **TLS 1.3 客户端证书拒绝是延迟的**：客户端可能先认为握手成功。服务端必须先读一次才触发；测试要断言"能否完成一次往返"。
+3. **空区间也要发 `RangeRequest`**，否则双方互等（曾 20s 超时才暴露）。
+4. **未知 `segment_id` 要先建占位段行**，否则外键挡住写入；`start_ts` 取首条事件时间。
+5. **FTS5 的 `unicode61` 不切中文**，整句被当一个 token。必须用 `trigram`；1~2 字查询走 `LIKE '%x%'`。
+6. **`max(lamport)` 空表返回 NULL**，用 `coalesce(max(...),0)`。
+7. **Argon2 在 debug 下 1.1s**，已给依赖单独开 `opt-level=3`，降到 66ms。
+
+## 7. 协议速查（改协议前必看）
+
+- 端口 47420（TCP），TLS 1.3，ALPN `cozylink/1`，证书自签、指纹即身份
+- 帧：`[4B 大端长度][protobuf Frame]`，单帧 ≤1MiB，文件块切成多帧
+- 事件 id = `BLAKE3(canonical)`，canonical 含密文与 nonce，改编码规则必须改 `CANON_TAG`
+- 同步四步：`SummaryRequest → Summary → RangeRequest → Events*`，客户端驱动、服务端应答
+- 展示顺序：段间按 `start_ts`，段内按 `lamport`/`ts_ms`；协议层不管排序
+
+## 8. 待办（优先级）
+
+1. **P0 文件传输**：单源下载、1MiB 分块、位图续传、`SOURCE_OFFLINE/SOURCE_MISSING/HASH_MISMATCH`
+2. **P0 mDNS 发现**：`_cozylink._tcp`，TXT 只放 `space_id`（不放码）
+3. **P0 Flutter 壳**：会话列表 / 输入码进群 / 传输中心
+4. P1 订阅式实时推送、媒体消息投影、二维码
+5. P2 离线包导出导入、托盘驻留
+
+## 9. 变更日志（只追加，一行一条）
+
+- 2026-11-29 需求 v0.1→v0.4；选型定稿（Flutter + Rust，TCP 优先，无守护进程）
+- 2026-11-29 邀请码模型定稿（v0.5）；产出 `protos/cozylink.proto`、`core/migrations/0001_init.sql`
+- 2026-12-02 M0 协议层跑通：framing / TLS pin / 段摘要同步 / CLI 七命令，25 tests
+- 2026-12-02 新建本文件，确立"改完即更新"规则
+
+## 10. 维护规则
+
+1. 改代码 → 更新第 4 节现状 + 第 9 节日志（各一行）。
+2. 新增硬约束 → 写进第 2 节，并说明原因；删除约束要在日志里写"为什么撤销"。
+3. 踩到新坑 → 第 6 节加一条，含现象与修法。**不写排查过程。**
+4. **文档不写死绝对路径**（盘符、用户名、安装目录）。一律写"怎么探测"或相对路径；例外只有 `127.0.0.1:端口` 这类固定标识。

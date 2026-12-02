@@ -1,0 +1,18 @@
+[package]
+name = "cozylink-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CozyLink 开发期调试工具（不随产品发布）"
+
+[[bin]]
+name = "cozylink"
+path = "src/main.rs"
+
+[dependencies]
+cozylink-core = { path = "../cozylink-core" }
+clap = { workspace = true }
+anyhow = { workspace = true }
+hex = { workspace = true }
+tokio = { workspace = true }
+rand = { workspace = true }

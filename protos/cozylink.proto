@@ -1,0 +1,282 @@
+syntax = "proto3";
+
+package cozylink.v1;
+
+// CozyLink 局域网同步协议 v1
+//
+// 帧格式（TCP/TLS 之上）：
+//   [4B big-endian len][Frame]
+//   单帧 <= 1 MiB；文件数据走独立数据连接，不进控制流。
+//
+// 加密分层：
+//   1. 传输层 TLS 1.3，证书指纹 = 设备 ID
+//   2. 应用层 Event.payload 用 space_key 加 XChaCha20-Poly1305
+//      space_key 由邀请码经 Argon2id 派生，故任何持有码的设备都能独立收发
+
+enum Platform {
+  PLATFORM_UNSPECIFIED = 0;
+  PLATFORM_WINDOWS = 1;
+  PLATFORM_ANDROID = 2;
+  PLATFORM_MACOS = 3;
+  PLATFORM_LINUX = 4;
+  PLATFORM_IOS = 5;
+}
+
+// ---------------------------------------------------------------- 帧
+
+message Frame {
+  uint32 ver = 1;        // 协议版本，当前 1
+  uint32 stream_id = 2;  // 0 = 控制流
+  oneof body {
+    Hello hello = 10;
+    PairRequest pair_request = 11;
+    PairResponse pair_response = 12;
+
+    SpaceList space_list = 20;
+    HeadsRequest heads_request = 21;
+    Heads heads = 22;
+    Want want = 23;
+    HistoryRequest history_request = 24;
+    Events events = 25;
+    SyncDone sync_done = 26;
+    SummaryRequest summary_request = 27;
+    Summary summary = 28;
+    RangeRequest range_request = 29;
+
+    BlobFetch blob_fetch = 30;   // 我要某个文件（原图或缩略图）
+    BlobOffer blob_offer = 31;   // 源设备回应：可以给你
+    BlobAccept blob_accept = 32;
+    BlobReject blob_reject = 33;
+    BlobChunk blob_chunk = 34;
+    BlobAck blob_ack = 35;
+    BlobDone blob_done = 36;
+
+    Ping ping = 40;
+    Pong pong = 41;
+    Error error = 50;
+  }
+}
+
+// ---------------------------------------------------------------- 握手
+
+message Hello {
+  bytes device_id = 1;      // BLAKE3(device_pubkey)[0..8]
+  bytes home_id = 2;        // 同一自然人的多设备共享
+  string name = 3;
+  Platform platform = 4;
+  string protocol_version = 5;  // "1.0"
+  repeated string features = 6; // 能力协商，未知项忽略
+  repeated SpaceBrief spaces = 7; // 本机持有码的空间（仅 space_id，不泄码）
+}
+
+message SpaceBrief {
+  bytes space_id = 1;
+  string name = 2;          // 本地显示名，可为空
+}
+
+// 首次连接的人对人确认；同一 home 的设备自动跳过
+message PairRequest { bytes nonce = 1; }
+message PairResponse {
+  bytes nonce = 1;
+  bool accepted = 2;
+  string sas = 3;           // 6 位数字，双方目视一致
+}
+
+// ---------------------------------------------------------------- 同步
+
+message SpaceList { repeated SpaceBrief spaces = 1; }
+
+message HeadsRequest { bytes space_id = 1; }
+
+message Heads {
+  bytes space_id = 1;
+  repeated bytes event_ids = 2;  // 各段的叶节点
+}
+
+message Want { repeated bytes event_ids = 1; }
+
+// 增量同步用"段摘要 + 区间拉取"，而不是交换全部 head id：
+// 十万条事件每次都传一遍 event_id 是不可接受的。
+message SummaryRequest { bytes space_id = 1; }
+
+message SegmentSummary {
+  bytes segment_id = 1;
+  uint64 lamport_hi = 2;   // 该段本地最高的 lamport
+}
+
+message Summary {
+  bytes space_id = 1;
+  repeated SegmentSummary segments = 2;
+}
+
+message SegmentRange {
+  bytes segment_id = 1;
+  uint64 from_lamport_exclusive = 2;  // 拉取 lamport > 该值的全部事件
+  uint32 limit = 3;
+}
+
+message RangeRequest {
+  bytes space_id = 1;
+  repeated SegmentRange ranges = 2;
+}
+
+// 新设备入群时拉全量历史
+message HistoryRequest {
+  bytes space_id = 1;
+  int64 before_ts_ms = 2;  // 0 = 从最早开始
+  uint32 limit = 3;        // 建议 512
+}
+
+message Events {
+  bytes space_id = 1;
+  repeated Event events = 2;
+  bool has_more = 3;
+}
+
+message SyncDone {
+  bytes space_id = 1;
+  uint32 pushed = 2;
+  uint32 pulled = 3;
+}
+
+// ---------------------------------------------------------------- 事件
+
+enum EventType {
+  EVENT_UNSPECIFIED = 0;
+  EVENT_MESSAGE = 1;
+  EVENT_SPACE_META = 2;   // 改名、改图标
+  EVENT_RECALL = 3;
+}
+
+message Event {
+  bytes id = 1;            // BLAKE3(规范化(canonical 字段))[0..16]
+  bytes space_id = 2;
+  bytes segment_id = 3;    // 段：一次"从零开始"的连续序列
+  bytes author_device = 4;
+  bytes author_home = 5;
+  uint64 lamport = 6;
+  repeated bytes parents = 7;
+  EventType type = 8;
+  bytes payload = 9;       // 密文：XChaCha20-Poly1305(space_key, MsgPayload)
+  bytes nonce = 10;
+  bytes sig = 11;          // Ed25519(device_key) over canonical bytes
+  int64 ts_ms = 12;        // 作者本地时间，仅供展示
+}
+
+// payload 解密后的结构
+message MsgPayload {
+  oneof body {
+    MsgText text = 1;
+    MsgMedia media = 2;
+    MsgSystem system = 3;
+    MsgRecall recall = 4;
+  }
+}
+
+message MsgText {
+  string body = 1;
+  bytes reply_to = 2;      // event_id
+}
+
+message MsgMedia {
+  bytes blob_hash = 1;     // 原图/原文件的 BLAKE3
+  uint64 size = 2;
+  string mime = 3;
+  string name = 4;
+  bytes origin_device = 5; // 唯一合法源；其他设备不得代传
+  BlobKind kind = 6;
+  bytes thumb_hash = 7;    // 缩略图 blob，仅图片有
+  string blurhash = 8;     // 内置占位，~40 字节
+  uint32 width = 9;
+  uint32 height = 10;
+  bytes reply_to = 11;
+}
+
+message MsgSystem {
+  SystemKind kind = 1;
+  string text = 2;
+}
+
+message MsgRecall {
+  bytes target_event = 1;
+}
+
+enum SystemKind {
+  SYSTEM_UNSPECIFIED = 0;
+  SYSTEM_SPACE_RENAMED = 1;
+  SYSTEM_DEVICE_SEEN = 2;
+}
+
+enum BlobKind {
+  BLOB_UNSPECIFIED = 0;
+  BLOB_IMAGE = 1;
+  BLOB_VIDEO = 2;
+  BLOB_AUDIO = 3;
+  BLOB_FILE = 4;
+}
+
+// ---------------------------------------------------------------- 文件传输
+
+message BlobFetch {
+  bytes blob_hash = 1;
+  BlobRole role = 2;       // 缩略图自动拉，原图手动
+  bytes space_id = 3;
+}
+
+enum BlobRole {
+  ROLE_UNSPECIFIED = 0;
+  ROLE_ORIGINAL = 1;
+  ROLE_THUMB = 2;
+}
+
+message BlobOffer {
+  bytes blob_hash = 1;
+  uint64 size = 2;
+  uint32 chunk_size = 3;   // 默认 1 MiB
+  uint32 conns = 4;        // 建议并发数据连接数
+}
+
+message BlobAccept {}
+
+message BlobReject {
+  BlobErrorCode code = 1;
+  string detail = 2;
+}
+
+enum BlobErrorCode {
+  BLOB_OK = 0;
+  SOURCE_OFFLINE = 1;      // 源设备不在线（由中间设备回；本协议中少见）
+  SOURCE_MISSING = 2;      // 源文件已被删除或移动
+  HASH_MISMATCH = 3;       // 源文件被改动
+  NOT_AUTHORIZED = 4;      // 请求方不在该空间
+  BUSY = 5;
+}
+
+message BlobChunk {
+  bytes blob_hash = 1;
+  uint64 index = 2;
+  bytes data = 3;
+}
+
+// 位图：每 bit 表示一块已完成
+message BlobAck {
+  bytes blob_hash = 1;
+  bytes bitmap = 2;
+  uint64 received_bytes = 3;
+}
+
+message BlobDone {
+  bytes blob_hash = 1;
+  bool verify_ok = 2;      // 接收端重算 BLAKE3 一致
+}
+
+// ---------------------------------------------------------------- 杂项
+
+message Ping { int64 ts_ms = 1; }
+message Pong { int64 ts_ms = 1; }
+
+message Error {
+  uint32 code = 1;
+  string message = 2;
+  bool fatal = 3;
+}

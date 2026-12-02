@@ -1,0 +1,462 @@
+//! CozyLink 调试 CLI。
+//!
+//! 存在的理由：让协议能脱离 Flutter 单独验证——两个进程（或一个进程内的两端）
+//! 在真实 TCP + TLS 上跑通握手与增量同步，不用起 UI。
+//! 不随产品发布。
+
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand};
+use cozylink_core::crypto::DeviceIdentity;
+use cozylink_core::event::{build, EventDraft};
+use cozylink_core::proto::v1::EventType;
+use cozylink_core::space::{self, DerivedSpace};
+use cozylink_core::store::Store;
+use cozylink_core::sync::{self, Ctx, Outcome};
+use cozylink_core::transport::{self, PeerPin, TlsIdentity};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+const DEFAULT_ADDR: &str = "127.0.0.1:47420";
+
+#[derive(Parser)]
+#[command(name = "cozylink", about = "CozyLink 小窝互联 · 开发调试工具")]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// 生成一个随机邀请码
+    Gen {
+        #[arg(short, long, default_value_t = space::DEFAULT_LEN)]
+        len: usize,
+    },
+    /// 查看邀请码派生出的 space_id 与密钥指纹
+    Space { code: String },
+    /// 初始化数据库（建表）
+    Init { db: PathBuf },
+    /// 本地自检：派生 → 加密 → 落库 → 按段排序读出
+    Selftest { db: PathBuf, code: String },
+    /// 启动一端，等待对端连接并同步
+    Serve {
+        db: PathBuf,
+        code: String,
+        #[arg(long, default_value = DEFAULT_ADDR)]
+        addr: String,
+        /// 只信任这个对端证书指纹；不填则接受任意证书（仅限本机调试）
+        #[arg(long)]
+        expect: Option<String>,
+        /// 启动时先往自己的段里写一条消息，用于观察双向同步
+        #[arg(long)]
+        say: Option<String>,
+    },
+    /// 连接另一端并同步
+    Sync {
+        db: PathBuf,
+        code: String,
+        #[arg(long, default_value = DEFAULT_ADDR)]
+        addr: String,
+        #[arg(long)]
+        expect: Option<String>,
+        #[arg(long)]
+        say: Option<String>,
+    },
+    /// 一条命令跑通全链路：真实 TCP + TLS，两个独立数据库
+    Demo {
+        code: String,
+        #[arg(long, default_value = DEFAULT_ADDR)]
+        addr: String,
+    },
+}
+
+fn main() -> Result<()> {
+    let rt = tokio::runtime::Runtime::new()?;
+    rt.block_on(async { run(Cli::parse()).await })
+}
+
+async fn run(cli: Cli) -> Result<()> {
+    match cli.cmd {
+        Cmd::Gen { len } => {
+            let code = space::random_code(len);
+            println!("{}", space::pretty(&code));
+            println!("（{} 位，可粘贴给另一台设备）", code.len());
+        }
+        Cmd::Space { code } => {
+            let t = Instant::now();
+            let d = space::derive(&code)?;
+            println!("归一化   {}", d.normalized);
+            println!("space_id {}", d.space_id_hex());
+            println!("密钥指纹 {}", d.key_fingerprint());
+            println!("派生耗时 {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
+        }
+        Cmd::Init { db } => {
+            let store = Store::open(&db)?;
+            println!("已初始化 {}，表数量 {}", db.display(), store.table_count()?);
+        }
+        Cmd::Selftest { db, code } => selftest(&db, &code)?,
+        Cmd::Serve {
+            db,
+            code,
+            addr,
+            expect,
+            say,
+        } => serve(&db, &code, &addr, expect.as_deref(), say.as_deref()).await?,
+        Cmd::Sync {
+            db,
+            code,
+            addr,
+            expect,
+            say,
+        } => sync_cmd(&db, &code, &addr, expect.as_deref(), say.as_deref()).await?,
+        Cmd::Demo { code, addr } => demo(&code, &addr).await?,
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- 身份
+
+fn load_identity(store: &mut Store) -> Result<DeviceIdentity> {
+    match store.get_setting("device_seed")? {
+        Some(h) => {
+            let bytes = hex::decode(h).context("device_seed 损坏")?;
+            let seed: [u8; 32] = bytes
+                .try_into()
+                .map_err(|_| anyhow::anyhow!("device_seed 长度错误"))?;
+            Ok(DeviceIdentity::from_seed(&seed))
+        }
+        None => {
+            let id = DeviceIdentity::generate();
+            store.put_setting("device_seed", &hex::encode(id.seed()))?;
+            Ok(id)
+        }
+    }
+}
+
+fn load_home(store: &mut Store) -> Result<[u8; 8]> {
+    if let Some(h) = store.get_setting("home_id")? {
+        let bytes = hex::decode(h)?;
+        if let Ok(v) = <[u8; 8]>::try_from(bytes.as_slice()) {
+            return Ok(v);
+        }
+    }
+    use rand::RngCore;
+    let mut home = [0u8; 8];
+    rand::thread_rng().fill_bytes(&mut home);
+    store.put_setting("home_id", &hex::encode(home))?;
+    Ok(home)
+}
+
+fn parse_pin(expect: Option<&str>) -> Result<PeerPin> {
+    match expect {
+        None => {
+            eprintln!("⚠  未指定 --expect，将接受任意对端证书（仅限本机调试，勿用于真实数据）");
+            Ok(PeerPin::InsecureAny)
+        }
+        Some(h) => {
+            let full = if h.len() == 16 {
+                format!("{h}0000000000000000")
+            } else {
+                h.to_string()
+            };
+            let bytes = hex::decode(full).context("指纹应为 hex")?;
+            let fp: [u8; 32] = bytes
+                .try_into()
+                .map_err(|_| anyhow::anyhow!("指纹需 32 字节"))?;
+            Ok(PeerPin::Fingerprint(fp))
+        }
+    }
+}
+
+// ---------------------------------------------------------------- 同步
+
+fn make_ctx<'a>(
+    store: &'a mut Store,
+    space: &DerivedSpace,
+    ident: &DeviceIdentity,
+    home: [u8; 8],
+    name: &str,
+    platform: i32,
+) -> Ctx<'a> {
+    Ctx {
+        store,
+        spaces: vec![space.clone()],
+        device_id: ident.device_id().to_vec(),
+        home_id: home.to_vec(),
+        device_name: name.to_string(),
+        platform,
+    }
+}
+
+/// 往自己的段里写一条消息。段 id 用随机 16 字节，首次写入时生成并记住。
+fn say(
+    store: &mut Store,
+    space: &DerivedSpace,
+    ident: &DeviceIdentity,
+    home: [u8; 8],
+    text: &str,
+) -> Result<()> {
+    use rand::RngCore;
+    let seg_key = format!("segment:{}", space.space_id_hex());
+    let seg = match store.get_setting(&seg_key)? {
+        Some(h) => hex::decode(h)?,
+        None => {
+            let mut s = vec![0u8; 16];
+            rand::thread_rng().fill_bytes(&mut s);
+            store.put_setting(&seg_key, &hex::encode(&s))?;
+            s
+        }
+    };
+    store.ensure_segment(
+        &seg,
+        &space.space_id,
+        b"placeholder",
+        cozylink_core::store::now_ms(),
+    )?;
+
+    let lamport = store.max_lamport(&space.space_id)? + 1;
+    let ev = build(
+        &space.space_key,
+        ident,
+        EventDraft {
+            space_id: &space.space_id,
+            segment_id: &seg,
+            home_id: &home,
+            lamport,
+            ts_ms: cozylink_core::store::now_ms(),
+            etype: EventType::EventMessage,
+            payload: cozylink_core::event::text_payload(text, None),
+            parents: vec![],
+        },
+    )?;
+    store.insert_text_event(&ev, text)?;
+    Ok(())
+}
+
+fn print_timeline(store: &Store, space: &DerivedSpace) {
+    println!();
+    println!("时间线（{}）", space.space_id_hex());
+    let rows = store.timeline(&space.space_id).unwrap_or_default();
+    let mut last: Option<Vec<u8>> = None;
+    for r in &rows {
+        if last.as_deref() != Some(&r.segment_id[..]) {
+            if last.is_some() {
+                println!("  ── 以下为另一台设备独立记录 ──");
+            }
+            last = Some(r.segment_id.clone());
+        }
+        let who = &r.sender_device[..6.min(r.sender_device.len())];
+        println!("  [{:>6}] {:<6} {}", r.ts_ms % 100000, who, r.body);
+    }
+}
+
+async fn serve(
+    db: &Path,
+    code: &str,
+    addr: &str,
+    expect: Option<&str>,
+    say_text: Option<&str>,
+) -> Result<()> {
+    let mut store = Store::open(db)?;
+    let ident = load_identity(&mut store)?;
+    let home = load_home(&mut store)?;
+    let space = space::derive(code)?;
+    store.ensure_space(&space, "调试空间")?;
+
+    let tls = TlsIdentity::from_seed(&ident.seed())?;
+    println!(
+        "本端 device_id {} 指纹 {}",
+        hex::encode(ident.device_id()),
+        tls.fingerprint_hex()
+    );
+
+    if let Some(t) = say_text {
+        say(&mut store, &space, &ident, home, t)?;
+        println!("已写入本端消息：{t}");
+    }
+
+    let cfg = tls.server_config(parse_pin(expect)?)?;
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    println!("监听 {addr}，等待对端…");
+
+    let mut stream = transport::accept(&listener, cfg).await?;
+    println!("TLS 握手完成，开始同步");
+
+    let mut ctx = make_ctx(&mut store, &space, &ident, home, "server", 1);
+    let out = sync::serve(&mut stream, &mut ctx).await?;
+    report(&out);
+    print_timeline(&store, &space);
+    Ok(())
+}
+
+async fn sync_cmd(
+    db: &Path,
+    code: &str,
+    addr: &str,
+    expect: Option<&str>,
+    say_text: Option<&str>,
+) -> Result<()> {
+    let mut store = Store::open(db)?;
+    let ident = load_identity(&mut store)?;
+    let home = load_home(&mut store)?;
+    let space = space::derive(code)?;
+    store.ensure_space(&space, "调试空间")?;
+
+    let tls = TlsIdentity::from_seed(&ident.seed())?;
+    println!(
+        "本端 device_id {} 指纹 {}",
+        hex::encode(ident.device_id()),
+        tls.fingerprint_hex()
+    );
+
+    if let Some(t) = say_text {
+        say(&mut store, &space, &ident, home, t)?;
+        println!("已写入本端消息：{t}");
+    }
+
+    let cfg = tls.client_config(parse_pin(expect)?)?;
+    let mut stream = transport::connect(addr, cfg).await?;
+    println!("TLS 握手完成，开始同步");
+
+    let mut ctx = make_ctx(&mut store, &space, &ident, home, "client", 2);
+    let out = sync::drive(&mut stream, &mut ctx).await?;
+    report(&out);
+    print_timeline(&store, &space);
+    Ok(())
+}
+
+fn report(out: &Outcome) {
+    println!("本次同步：拉取 {} 条，推送 {} 条", out.pulled, out.pushed);
+}
+
+/// 一个进程内起两端，走真实 TCP + TLS，互相 pin 指纹
+async fn demo(code: &str, addr: &str) -> Result<()> {
+    let space = space::derive(code)?;
+    let tmp = std::env::temp_dir();
+    let pid = std::process::id();
+    let db_a = tmp.join(format!("cozylink-demo-a-{pid}.db"));
+    let db_b = tmp.join(format!("cozylink-demo-b-{pid}.db"));
+    for p in [&db_a, &db_b] {
+        let _ = std::fs::remove_file(p);
+    }
+
+    let mut store_a = Store::open(&db_a)?;
+    let mut store_b = Store::open(&db_b)?;
+    let ident_a = load_identity(&mut store_a)?;
+    let ident_b = load_identity(&mut store_b)?;
+    let home_a = load_home(&mut store_a)?;
+    let home_b = load_home(&mut store_b)?;
+
+    store_a.ensure_space(&space, "A")?;
+    store_b.ensure_space(&space, "B")?;
+
+    say(&mut store_a, &space, &ident_a, home_a, "A：今晚吃火锅")?;
+    say(&mut store_a, &space, &ident_a, home_a, "A：我买菜")?;
+    say(&mut store_b, &space, &ident_b, home_b, "B：我加班，晚点到")?;
+
+    let tls_a = TlsIdentity::from_seed(&ident_a.seed())?;
+    let tls_b = TlsIdentity::from_seed(&ident_b.seed())?;
+    println!(
+        "A device_id {} 指纹 {}",
+        hex::encode(ident_a.device_id()),
+        tls_a.fingerprint_hex()
+    );
+    println!(
+        "B device_id {} 指纹 {}",
+        hex::encode(ident_b.device_id()),
+        tls_b.fingerprint_hex()
+    );
+
+    let server_cfg = tls_a.server_config(PeerPin::Fingerprint(tls_b.fingerprint()))?;
+    let client_cfg = tls_b.client_config(PeerPin::Fingerprint(tls_a.fingerprint()))?;
+
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    let real_addr = listener.local_addr()?.to_string();
+    println!("监听 {real_addr}");
+
+    let mut ctx_a = make_ctx(&mut store_a, &space, &ident_a, home_a, "A", 1);
+    let mut ctx_b = make_ctx(&mut store_b, &space, &ident_b, home_b, "B", 2);
+
+    let srv = async {
+        let mut s = transport::accept(&listener, server_cfg).await?;
+        sync::serve(&mut s, &mut ctx_a).await
+    };
+    let cli = async {
+        let mut s = transport::connect(&real_addr, client_cfg).await?;
+        sync::drive(&mut s, &mut ctx_b).await
+    };
+
+    let (r1, r2) = tokio::join!(srv, cli);
+    let (r1, r2) = (r1?, r2?);
+    println!();
+    println!("服务端 A：拉取 {} 推送 {}", r1.pulled, r1.pushed);
+    println!("客户端 B：拉取 {} 推送 {}", r2.pulled, r2.pushed);
+
+    print_timeline(&store_b, &space);
+
+    for (name, st) in [("A", &store_a), ("B", &store_b)] {
+        let n = st.timeline(&space.space_id)?.len();
+        let segs = st.segment_count(&space.space_id)?;
+        println!("{name}：消息 {n} 条，段 {segs} 个");
+        if n != 3 || segs != 2 {
+            anyhow::bail!("{name} 同步结果不符：消息 {n}，段 {segs}");
+        }
+    }
+    Ok(())
+}
+
+fn selftest(db: &Path, code: &str) -> Result<()> {
+    let d = space::derive(code)?;
+    println!("邀请码   {}", space::pretty(&d.normalized));
+    println!("space_id {}", d.space_id_hex());
+
+    let mut store = Store::open(db)?;
+    store.ensure_space(&d, "自检空间")?;
+
+    let ident = load_identity(&mut store)?;
+    let home = load_home(&mut store)?;
+
+    let seg_a = b"segment-A".to_vec();
+    store.ensure_segment(&seg_a, &d.space_id, b"genesis-A", 1_000)?;
+    for (i, text) in ["今晚吃火锅", "我买菜", "八点开饭"].iter().enumerate() {
+        let lamport = store.max_lamport(&d.space_id)? + 1;
+        let ev = build(
+            &d.space_key,
+            &ident,
+            EventDraft {
+                space_id: &d.space_id,
+                segment_id: &seg_a,
+                home_id: &home,
+                lamport,
+                ts_ms: 1_000 + i as i64 * 60_000,
+                etype: EventType::EventMessage,
+                payload: cozylink_core::event::text_payload(text, None),
+                parents: vec![],
+            },
+        )?;
+        store.insert_text_event(&ev, text)?;
+    }
+
+    let seg_b = b"segment-B".to_vec();
+    store.ensure_segment(&seg_b, &d.space_id, b"genesis-B", 30_000)?;
+    let ev = build(
+        &d.space_key,
+        &ident,
+        EventDraft {
+            space_id: &d.space_id,
+            segment_id: &seg_b,
+            home_id: &home,
+            lamport: 1,
+            ts_ms: 30_000,
+            etype: EventType::EventMessage,
+            payload: cozylink_core::event::text_payload("我在外面吃过了", None),
+            parents: vec![],
+        },
+    )?;
+    store.insert_text_event(&ev, "我在外面吃过了")?;
+
+    print_timeline(&store, &d);
+    println!();
+    println!("段数量 {}，校验通过", store.segment_count(&d.space_id)?);
+    Ok(())
+}

@@ -1,0 +1,30 @@
+[package]
+name = "cozylink-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CozyLink 局域网同步引擎"
+
+[lib]
+name = "cozylink_core"
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+prost = { workspace = true }
+blake3 = { workspace = true }
+argon2 = { workspace = true }
+chacha20poly1305 = { workspace = true }
+ed25519-dalek = { workspace = true }
+rusqlite = { workspace = true }
+thiserror = { workspace = true }
+hex = { workspace = true }
+rand = { workspace = true }
+tokio = { workspace = true }
+rustls = { workspace = true }
+tokio-rustls = { workspace = true }
+rcgen = { workspace = true }
+x509-parser = { workspace = true }
+
+[build-dependencies]
+prost-build = "0.13"
+protoc-bin-vendored = "3"
