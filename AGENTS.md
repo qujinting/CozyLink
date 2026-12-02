@@ -48,6 +48,7 @@ Flutter 3.50 UI（dart:ffi，无 codegen）｜ Rust 1.100 核心（cdylib + 手�
 - `app/` Flutter 壳：首页（本机身份 + 空间列表 + 输码进群）、会话页（消息流 + 发送 + 手动同步）
 - `app/lib/native.dart` dart:ffi 绑定：请求返回 Future、事件走 Stream；`tool/ffi_smoke.dart` 无窗口跑通全链路
 - Android 侧：`MainActivity`（MulticastLock / 应用目录 / 保活开关）+ `KeepAliveService`（前台服务 + partial WakeLock）
+- 首页「手填地址同步」：mDNS 不通时直接连 `IP:端口`（`peer.sync`），已用它跑通 **安卓 ↔ Windows 真实跨平台同步**
 - **安卓已编译并实测通过**（APK 装进 API 37 模拟器）：身份生成、端口绑定 34343、`MulticastLock`、
   输码进群（Argon2id）、发消息与时间线渲染、切后台起前台服务 + `PARTIAL_WAKE_LOCK`、回前台自动释放
 
@@ -55,7 +56,7 @@ Flutter 3.50 UI（dart:ffi，无 codegen）｜ Rust 1.100 核心（cdylib + 手�
 - `blob.fetch` / `transfer.list` 仍是 `not_implemented`（附件下载还没接进引擎）
 - 主动长连接（`peer.sync` 是一次性的；实时推送只发生在对端连入时）
 - 实时阶段传附件（现在实时阶段只跑事件帧，附件要另起会话）
-- 两机联调（模拟器与宿主机 mDNS 不通，要有第二台设备或手填地址入口）
+- 真机 mDNS 联调（模拟器在 NAT 后测不了；已用「手填地址」跑通跨平台同步作为替代验证）
 - 二维码、托盘、安装包
 
 **测试**：46 passing（Rust），`cargo build` 与 `flutter analyze` 均零 warning。
@@ -155,6 +156,7 @@ adb install -r app/build/app/outputs/flutter-apk/app-debug.apk
 - 2026-11-29 邀请码模型定稿（v0.5）；产出 `protos/cozylink.proto`、`core/migrations/0001_init.sql`
 - 2026-12-02 M0 协议层跑通：framing / TLS pin / 段摘要同步 / CLI 七命令，25 tests
 - 2026-12-02 新建本文件，确立"改完即更新"规则
+- 2026-12-02 跨平台同步跑通：安卓手填地址 → 宿主机 CLI，双向各 1 条，段分隔正常
 - 2026-12-02 安卓打通：rustls 换 ring 后端、三 ABI .so、APK 装进 API 37 模拟器验证进群/发消息/保活
 - 2026-12-02 Flutter 壳：dart:ffi 绑定 + 首页/会话页 + 输码进群；Android 前台服务保活（MulticastLock/WakeLock）；Windows 可构建
 - 2026-12-02 引擎接网络：监听 + 内嵌广播 + 会话/实时，`peer.sync`/`sync.now` 可用；拒收不可解密事件，46 tests

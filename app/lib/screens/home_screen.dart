@@ -16,6 +16,11 @@ class HomeScreen extends StatelessWidget {
         title: const Text('小窝互联'),
         actions: [
           IconButton(
+            tooltip: '手填地址同步',
+            onPressed: state.ready ? () => _syncByAddr(context, state) : null,
+            icon: const Icon(Icons.link),
+          ),
+          IconButton(
             tooltip: '立即同步',
             onPressed: state.ready
                 ? () async {
@@ -43,6 +48,48 @@ class HomeScreen extends StatelessWidget {
             )
           : null,
     );
+  }
+
+  /// mDNS 走不通时的兜底：直接填对方 IP:端口。
+  /// 模拟器连宿主机用 10.0.2.2；真机填对方在局域网里的地址。
+  Future<void> _syncByAddr(BuildContext context, AppState state) async {
+    final ctrl = TextEditingController(text: '10.0.2.2:47421');
+    final addr = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('手填地址同步'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: ctrl,
+              autofocus: true,
+              keyboardType: TextInputType.url,
+              decoration: const InputDecoration(
+                labelText: '地址',
+                hintText: '192.168.1.20:47421',
+                helperText: '仅当自动发现失败时使用：同一局域网内直接连对方',
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text),
+            child: const Text('连接'),
+          ),
+        ],
+      ),
+    );
+    if (addr == null || addr.trim().isEmpty) return;
+
+    final msg = await state.syncWith(addr);
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
   Future<void> _joinSpace(BuildContext context, AppState state) async {

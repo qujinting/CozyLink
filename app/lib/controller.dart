@@ -216,6 +216,24 @@ class AppState extends ChangeNotifier {
     return lastSync;
   }
 
+  /// 手填地址同步：mDNS 被 AP 隔离或跨网段时的兜底。
+  /// 返回一句可直接显示的结果。
+  Future<String> syncWith(String addr) async {
+    final engine = _engine;
+    if (engine == null) return '引擎未就绪';
+    final a = addr.trim();
+    if (a.isEmpty) return '地址不能为空';
+    try {
+      final r = await engine.call('peer.sync', {'addr': a}) as Map<String, dynamic>;
+      lastSync = '已连 $a：拉取 ${r['pulled']}，推送 ${r['pushed']}';
+      await _reloadSpaces();
+    } on EngineError catch (e) {
+      lastSync = '连接失败：${e.message}';
+    }
+    notifyListeners();
+    return lastSync;
+  }
+
   void _onEvent(EngineEvent ev) {
     switch (ev.kind) {
       case 'peer.up':
