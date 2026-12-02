@@ -25,6 +25,10 @@ pub enum Error {
 
     #[error("数据格式错误：{0}")]
     Codec(String),
+    /// 对端明确拒绝（附件回源时的 SOURCE_MISSING / HASH_MISMATCH 等）。
+    /// 单独一类是因为这些是**给用户看的业务结论**，不该带"数据格式错误"这种内部前缀。
+    #[error("{0}")]
+    Rejected(String),
 
     #[error("io 错误：{0}")]
     Io(#[from] std::io::Error),

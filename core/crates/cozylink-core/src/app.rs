@@ -34,6 +34,15 @@ pub struct MessageView {
     pub body: String,
     /// 发送方 device_id（hex）
     pub sender: String,
+    // ---- 附件字段（文本消息为 None / 空串）----
+    pub blob_hash: Option<Vec<u8>>,
+    pub blob_size: Option<i64>,
+    pub file_name: String,
+    pub mime: String,
+    /// 附件的唯一合法来源设备
+    pub origin_device: Option<Vec<u8>>,
+    /// 本机已持有实体时的本地路径
+    pub local_path: Option<String>,
 }
 
 pub struct Service {
@@ -174,14 +183,25 @@ impl Service {
             kind: "text".into(),
             body: text.to_string(),
             sender: hex::encode(self.device_id()),
+            blob_hash: None,
+            blob_size: None,
+            file_name: String::new(),
+            mime: String::new(),
+            origin_device: None,
+            local_path: None,
         })
+    }
+
+    /// 本机是否已持有该实体（任意登记设备名下）
+    pub fn local_path_any(&self, hash: &[u8]) -> Result<Option<std::path::PathBuf>> {
+        self.store.local_path_any(hash)
     }
 
     /// 最近 `limit` 条消息（按时间线顺序返回，即"段整块 + 段内顺序"）
     pub fn messages(&self, space_id: &[u8], limit: usize) -> Result<Vec<MessageView>> {
         let rows = self.store.timeline(space_id)?;
         let skip = rows.len().saturating_sub(limit);
-        Ok(rows
+        let mut out: Vec<MessageView> = rows
             .into_iter()
             .skip(skip)
             .map(|r| MessageView {
@@ -190,8 +210,24 @@ impl Service {
                 kind: r.kind,
                 body: r.body,
                 sender: r.sender_device,
+                blob_hash: r.blob_hash,
+                blob_size: r.blob_size,
+                file_name: r.file_name,
+                mime: r.mime,
+                origin_device: r.origin_device,
+                local_path: None,
             })
-            .collect())
+            .collect::<Vec<_>>();
+
+        // 附件是否已在本地，逐条补上（列表通常几十条，查一次的开销可接受）
+        for m in &mut out {
+            if let Some(h) = &m.blob_hash {
+                if let Ok(Some(p)) = self.store.local_path_any(h) {
+                    m.local_path = Some(p.display().to_string());
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// 一条事件（用于发送后推送）

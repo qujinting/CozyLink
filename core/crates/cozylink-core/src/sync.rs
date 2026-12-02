@@ -48,6 +48,8 @@ pub struct Outcome {
     pub pulled: usize,
     /// 本次会话只用于拉附件（`SessionMode::Blob`），调用方不要接着进实时阶段
     pub blob_only: bool,
+    /// 对端 device_id；握手后就有，供上层记住"这个地址是谁"
+    pub peer_id: Option<Vec<u8>>,
 }
 
 pub(crate) fn frame(body: Body) -> pb::Frame {
@@ -232,7 +234,10 @@ where
     let remote_hello = expect_hello(read_one(stream).await?)?;
 
     let common = common_spaces(&remote_hello.spaces, &ctx.spaces);
-    let mut outcome = Outcome::default();
+    let mut outcome = Outcome {
+        peer_id: Some(remote_hello.device_id.clone()),
+        ..Outcome::default()
+    };
 
     for space in &common {
         // ---------- 拉取 ----------
@@ -384,7 +389,10 @@ where
     }
 
     let common = common_spaces(&remote_hello.spaces, &ctx.spaces);
-    let mut outcome = Outcome::default();
+    let mut outcome = Outcome {
+        peer_id: Some(remote_hello.device_id.clone()),
+        ..Outcome::default()
+    };
 
     for space in &common {
         // ---------- 应答拉取 ----------

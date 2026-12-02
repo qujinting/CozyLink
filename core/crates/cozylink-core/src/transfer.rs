@@ -309,7 +309,12 @@ fn map_reject(r: pb::BlobReject) -> Error {
         pb::BlobErrorCode::Busy => "源设备忙",
         _ => "传输被拒绝",
     };
-    Error::Codec(format!("{msg}：{}", r.detail))
+    let detail = r.detail.trim();
+    if detail.is_empty() {
+        Error::Rejected(msg.to_string())
+    } else {
+        Error::Rejected(format!("{msg}（{detail}）"))
+    }
 }
 
 /// 流式计算文件 BLAKE3，避免整文件读入内存

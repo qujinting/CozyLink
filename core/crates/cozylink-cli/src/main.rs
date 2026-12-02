@@ -4,7 +4,7 @@
 //! 在真实 TCP + TLS 上跑通握手与增量同步，不用起 UI。
 //! 不随产品发布。
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use cozylink_core::crypto::DeviceIdentity;
 use cozylink_core::discovery::{Announce, Discovery, Peer};
@@ -40,6 +40,12 @@ enum Cmd {
     Init { db: PathBuf },
     /// 本地自检：派生 → 加密 → 落库 → 按段排序读出
     Selftest { db: PathBuf, code: String },
+    /// 往空间里发一个文件（桌面端能力，也用于附件链路测试）
+    SendFile {
+        db: PathBuf,
+        code: String,
+        path: PathBuf,
+    },
     /// 启动一端，等待对端连接并同步
     Serve {
         db: PathBuf,
@@ -170,6 +176,7 @@ async fn run(cli: Cli) -> Result<()> {
             live,
             watch,
         } => find_cmd(&db, &code, secs, say.as_deref(), live, watch).await?,
+        Cmd::SendFile { db, code, path } => send_file(&db, &code, &path).await?,
         Cmd::Demo { code, addr } => demo(&code, &addr).await?,
     }
     Ok(())
@@ -327,6 +334,28 @@ fn local_segment(store: &mut Store, space: &DerivedSpace) -> Result<Vec<u8>> {
         cozylink_core::store::now_ms(),
     )?;
     Ok(seg)
+}
+
+/// 发一个文件：实体留在本机，事件里只带引用。
+async fn send_file(db: &Path, code: &str, path: &Path) -> Result<()> {
+    if !path.exists() {
+        bail!("文件不存在：{}", path.display());
+    }
+    let mut store = Store::open(db)?;
+    let ident = load_identity(&mut store)?;
+    let home = load_home(&mut store)?;
+    let space = space::derive(code)?;
+    store.ensure_space(&space, "调试空间")?;
+
+    let size = std::fs::metadata(path)?.len();
+    let hash = cozylink_core::transfer::hash_file(path).await?;
+    say_media(&mut store, &space, &ident, home, path, &hash)?;
+
+    println!("已发送 {}", path.display());
+    println!("大小 {:.1} MiB", size as f64 / 1024.0 / 1024.0);
+    println!("hash {}", hex::encode(&hash));
+    println!("（实体只留在本机，对端按需回源拉取）");
+    Ok(())
 }
 
 /// 写一条附件消息（事件里只带引用，实体留在本机）

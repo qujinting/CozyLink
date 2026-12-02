@@ -136,6 +136,8 @@ class _ChatScreenState extends State<ChatScreen> {
                     itemBuilder: (context, i) => _Bubble(
                       message: msgs[i],
                       mine: msgs[i].sender == widget.state.deviceId,
+                      state: widget.state,
+                      spaceId: widget.space.id,
                     ),
                   ),
           ),
@@ -185,10 +187,17 @@ class _ChatScreenState extends State<ChatScreen> {
 }
 
 class _Bubble extends StatelessWidget {
-  const _Bubble({required this.message, required this.mine});
+  const _Bubble({
+    required this.message,
+    required this.mine,
+    required this.state,
+    required this.spaceId,
+  });
 
   final Message message;
   final bool mine;
+  final AppState state;
+  final String spaceId;
 
   @override
   Widget build(BuildContext context) {
@@ -199,10 +208,6 @@ class _Bubble extends StatelessWidget {
     final fg = mine
         ? theme.colorScheme.onPrimaryContainer
         : theme.colorScheme.onSurfaceVariant;
-
-    final body = message.body.isNotEmpty
-        ? message.body
-        : '[${message.kind}]'; // 附件只有引用，实体在源设备上
 
     return Align(
       alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
@@ -218,7 +223,13 @@ class _Bubble extends StatelessWidget {
           crossAxisAlignment:
               mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
           children: [
-            SelectableText(body, style: TextStyle(color: fg, fontSize: 15)),
+            if (message.isAttachment)
+              _attachment(context, theme, fg)
+            else
+              SelectableText(
+                message.body.isNotEmpty ? message.body : '[${message.kind}]',
+                style: TextStyle(color: fg, fontSize: 15),
+              ),
             const SizedBox(height: 2),
             Text(
               _time(message.tsMs),
@@ -229,6 +240,110 @@ class _Bubble extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  /// 附件卡片。
+  ///
+  /// 设计约束：附件实体不随消息同步，只在源设备上。所以这里必须老实显示
+  /// "源设备不在线" —— 用户看到一条文件消息却打不开时，得知道为什么。
+  Widget _attachment(BuildContext context, ThemeData theme, Color fg) {
+    final hash = message.blobHash!;
+    final pending = state.downloading[hash];
+    final have = message.localPath != null;
+
+    final String status;
+    if (have) {
+      status = '已下载';
+    } else if (pending != null) {
+      status = pending;
+    } else {
+      status = mine ? '在你本机' : '仅存于源设备';
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              _iconFor(message.mime, message.fileName),
+              color: fg,
+              size: 30,
+            ),
+            const SizedBox(width: 10),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  message.fileName.isEmpty ? '未命名文件' : message.fileName,
+                  style: TextStyle(
+                    color: fg,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '${message.sizeText} · $status',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: fg.withValues(alpha: 0.75),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+        if (!have && !mine)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextButton(
+                  onPressed: pending != null
+                      ? null
+                      : () async {
+                          final msg = await state.fetchBlob(spaceId, message);
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context)
+                              .showSnackBar(SnackBar(content: Text(msg)));
+                        },
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    minimumSize: const Size(0, 32),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  child: const Text('下载'),
+                ),
+                if (pending != null)
+                  const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  IconData _iconFor(String mime, String name) {
+    final n = name.toLowerCase();
+    if (mime.startsWith('image/') ||
+        n.endsWith('.png') ||
+        n.endsWith('.jpg') ||
+        n.endsWith('.jpeg')) {
+      return Icons.image_outlined;
+    }
+    if (mime.startsWith('video/')) return Icons.movie_outlined;
+    if (mime.startsWith('audio/')) return Icons.audiotrack_outlined;
+    if (n.endsWith('.pdf')) return Icons.picture_as_pdf_outlined;
+    if (n.endsWith('.zip') || n.endsWith('.7z') || n.endsWith('.rar')) {
+      return Icons.folder_zip_outlined;
+    }
+    return Icons.insert_drive_file_outlined;
   }
 
   String _time(int ms) {

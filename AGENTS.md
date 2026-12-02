@@ -45,7 +45,9 @@ Flutter 3.50 UI（dart:ffi，无 codegen）｜ Rust 1.100 核心（cdylib + 手�
 - 引擎网络：`engine.start` 绑定端口 + mDNS 广播 + 接受循环，每会话独立 Store 连接；
   `peer.sync` 直连同步，`sync.now` 遍历 mDNS 对端；入站实时事件转 `message.new`
 - CLI：`gen / space / init / selftest / serve / sync / discover / find / demo`
-- `app/` Flutter 壳：首页（本机身份 + 空间列表 + 输码进群）、会话页（消息流 + 发送 + 手动同步）
+- `app/` Flutter 壳：首页（本机身份 + 空间列表 + 输码进群 + 手填地址）、会话页（消息流 + 发送 + 手动同步 + 附件卡片）
+- CLI 新增 `send-file <db> <code> <path>`：桌面端发文件，兼作附件链路测试
+- 手动同步会记住对端地址（`_rememberPeer`），同步完立刻能下载附件
 - `app/lib/native.dart` dart:ffi 绑定：请求返回 Future、事件走 Stream；`tool/ffi_smoke.dart` 无窗口跑通全链路
 - Android 侧：`MainActivity`（MulticastLock / 应用目录 / 保活开关）+ `KeepAliveService`（前台服务 + partial WakeLock）
 - 首页「手填地址同步」：mDNS 不通时直接连 `IP:端口`（`peer.sync`），已用它跑通 **安卓 ↔ Windows 真实跨平台同步**
@@ -53,8 +55,8 @@ Flutter 3.50 UI（dart:ffi，无 codegen）｜ Rust 1.100 核心（cdylib + 手�
   输码进群（Argon2id）、发消息与时间线渲染、切后台起前台服务 + `PARTIAL_WAKE_LOCK`、回前台自动释放
 
 **未做**
-- 附件：引擎已支持 `blob.fetch{addr,hash,device_id?}`（附件走 `SessionMode::Blob` 专用连接）；
-  **UI 还没做附件卡片与下载按钮**，`transfer.list` 仍是 `not_implemented`
+- 附件：`blob.fetch{addr,hash,device_id?}`（`SessionMode::Blob` 专用连接）；UI 有文件卡片与下载按钮，
+  显示 已下载 / 下载中 / 仅存于源设备 三种状态；`transfer.list` 仍未实现
 - 主动长连接（`peer.sync` 是一次性的；实时推送只发生在对端连入时）
 - 实时阶段传附件（现在实时阶段只跑事件帧，附件要另起会话）
 - 真机 mDNS 联调（模拟器在 NAT 后测不了；已用「手填地址」跑通跨平台同步作为替代验证）
@@ -121,7 +123,9 @@ adb install -r app/build/app/outputs/flutter-apk/app-debug.apk
 16. **wrapper 只认 zip，不认解压后的目录**。想离线构建：把 zip 放进
     `~/.gradle/wrapper/dists/<dist>/<url的MD5-base36>/`，gradlew 会直接解压不再下载。
 17. **debug APK 166 MB 是正常的**（debug 引擎 + Vulkan 校验层 + 三 ABI）。`-all` 与 `-bin` 的 Gradle 差 100 MB，用 `-bin`。
-18. **安卓上没有 Rust 日志**。Rust 的 `eprintln!` 不会进 logcat（未接 `android_logger`），排查引擎问题要靠
+18. **业务拒绝不能复用 `Error::Codec`**。`Codec` 的 Display 前缀是"数据格式错误"，直接透给用户会变成
+    "下载失败：数据格式错误：源文件已不存在："。已加 `Error::Rejected`（Display 就是原话）。
+19. **安卓上没有 Rust 日志**。Rust 的 `eprintln!` 不会进 logcat（未接 `android_logger`），排查引擎问题要靠
     返回值/事件；接日志是待办。
 
 ## 7. 协议速查（改协议前必看）
@@ -157,6 +161,7 @@ adb install -r app/build/app/outputs/flutter-apk/app-debug.apk
 - 2026-11-29 邀请码模型定稿（v0.5）；产出 `protos/cozylink.proto`、`core/migrations/0001_init.sql`
 - 2026-12-02 M0 协议层跑通：framing / TLS pin / 段摘要同步 / CLI 七命令，25 tests
 - 2026-12-02 新建本文件，确立"改完即更新"规则
+- 2026-12-02 附件端到端：CLI 发 8MB → 安卓卡片 → 下载 → 字节与 sha256 一致；错误分支文案修正
 - 2026-12-02 附件回源接进引擎：`SessionMode.Blob` 专用连接 + `blob.fetch`，47 tests
 - 2026-12-02 跨平台同步跑通：安卓手填地址 → 宿主机 CLI，双向各 1 条，段分隔正常
 - 2026-12-02 安卓打通：rustls 换 ring 后端、三 ABI .so、APK 装进 API 37 模拟器验证进群/发消息/保活

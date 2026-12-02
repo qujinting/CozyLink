@@ -608,12 +608,28 @@ async fn call(state: &mut State, method: &str, p: &Value) -> ApiResult {
             Ok(Value::Array(
                 rows.iter()
                     .map(|m| {
+                        let have = match &m.blob_hash {
+                            Some(h) => state
+                                .svc
+                                .local_path_any(h)
+                                .ok()
+                                .flatten()
+                                .map(|p| p.display().to_string()),
+                            None => None,
+                        };
                         json!({
                             "event_id": hex::encode(&m.event_id),
                             "ts_ms": m.ts_ms,
                             "kind": m.kind,
                             "body": m.body,
                             "sender": m.sender,
+                            // 附件字段：文本消息里都是 null / 空串
+                            "blob_hash": m.blob_hash.as_ref().map(hex::encode),
+                            "blob_size": m.blob_size,
+                            "file_name": m.file_name,
+                            "mime": m.mime,
+                            "origin": m.origin_device.as_ref().map(hex::encode),
+                            "local_path": have,
                         })
                     })
                     .collect(),
@@ -639,7 +655,12 @@ async fn call(state: &mut State, method: &str, p: &Value) -> ApiResult {
                 None => PeerPin::InsecureAny,
             };
             let out = sync_peer(state, &addr, pin).await?;
-            Ok(json!({ "pulled": out.pulled, "pushed": out.pushed }))
+            Ok(json!({
+                "pulled": out.pulled,
+                "pushed": out.pushed,
+                // 让 UI 记住"这个地址上是谁"，之后下载附件不用再问一遍地址
+                "device_id": out.peer_id.as_ref().map(hex::encode),
+            }))
         }
 
         "sync.now" => {
@@ -657,14 +678,19 @@ async fn call(state: &mut State, method: &str, p: &Value) -> ApiResult {
             let mut done = 0;
             let mut pulled = 0;
             let mut pushed = 0;
+            let mut seen: Vec<Value> = Vec::new();
             for (addr, id) in targets {
                 if let Ok(o) = sync_peer(state, &addr, PeerPin::DeviceId(id)).await {
                     done += 1;
                     pulled += o.pulled;
                     pushed += o.pushed;
+                    seen.push(json!({ "device_id": hex::encode(id), "addr": addr }));
                 }
             }
-            Ok(json!({ "synced": done, "pulled": pulled, "pushed": pushed }))
+            Ok(json!({
+                "synced": done, "pulled": pulled, "pushed": pushed,
+                "peers": seen,
+            }))
         }
 
         // 从指定对端按内容哈希拉一个附件。必须连到"持有实体"的设备，

@@ -27,6 +27,13 @@ pub struct TimelineRow {
     pub kind: String,
     pub body: String,
     pub sender_device: String,
+    /// 附件消息才有：内容哈希（本地是否持有要另查 `blob_source`）
+    pub blob_hash: Option<Vec<u8>>,
+    pub blob_size: Option<i64>,
+    pub file_name: String,
+    pub mime: String,
+    /// 附件的唯一合法来源设备；为空表示不是附件消息
+    pub origin_device: Option<Vec<u8>>,
 }
 
 /// 空间行
@@ -268,7 +275,9 @@ impl Store {
     pub fn timeline(&self, space_id: &[u8]) -> Result<Vec<TimelineRow>> {
         let mut stmt = self.conn.prepare(
             "SELECT m.event_id, m.segment_id, s.start_ts, m.ts_ms, m.kind,
-                    coalesce(m.body, ''), lower(hex(m.sender_device))
+                    coalesce(m.body, ''), lower(hex(m.sender_device)),
+                    m.blob_hash, m.blob_size, coalesce(m.file_name, ''),
+                    coalesce(m.mime, ''), m.origin_device
              FROM message m
              JOIN segment s ON s.id = m.segment_id
              WHERE m.space_id = ?1
@@ -285,6 +294,12 @@ impl Store {
                     kind: r.get(4)?,
                     body: r.get(5)?,
                     sender_device: r.get(6)?,
+                    // 附件消息才有下面几列；文本消息是 NULL
+                    blob_hash: r.get(7)?,
+                    blob_size: r.get(8)?,
+                    file_name: r.get(9)?,
+                    mime: r.get(10)?,
+                    origin_device: r.get(11)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -454,6 +469,26 @@ impl Store {
         let mut rows = stmt.query_map(params![hash, self_device], |r| r.get::<_, String>(0))?;
         match rows.next() {
             Some(Ok(p)) => Ok(Some(std::path::PathBuf::from(p))),
+            Some(Err(e)) => Err(e.into()),
+            None => Ok(None),
+        }
+    }
+
+    /// 本机是否已持有该实体的任意一份（不区分登记在哪个 device_id 名下）。
+    /// UI 用它决定显示"下载"还是"打开"。
+    pub fn local_path_any(&self, hash: &[u8]) -> Result<Option<std::path::PathBuf>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT local_path FROM blob_source
+             WHERE blob_hash = ?1 AND present = 1 AND local_path IS NOT NULL
+             LIMIT 1",
+        )?;
+        let mut rows = stmt.query_map(params![hash], |r| r.get::<_, String>(0))?;
+        match rows.next() {
+            Some(Ok(p)) => {
+                let path = std::path::PathBuf::from(&p);
+                // 记录存在但文件被手工删了，也算没有
+                Ok(if path.exists() { Some(path) } else { None })
+            }
             Some(Err(e)) => Err(e.into()),
             None => Ok(None),
         }

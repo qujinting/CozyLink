@@ -56,6 +56,12 @@ class Message {
     required this.kind,
     required this.body,
     required this.sender,
+    this.blobHash,
+    this.blobSize,
+    this.fileName = '',
+    this.mime = '',
+    this.origin = '',
+    this.localPath,
   });
 
   final String eventId;
@@ -64,12 +70,41 @@ class Message {
   final String body;
   final String sender;
 
+  /// 附件消息：内容哈希（hex）。文本消息为 null
+  final String? blobHash;
+  final int? blobSize;
+  final String fileName;
+  final String mime;
+  /// 附件的唯一合法来源设备（hex）
+  final String origin;
+  /// 本机已持有实体时的路径
+  final String? localPath;
+
+  bool get isAttachment => blobHash != null && blobHash!.isNotEmpty;
+
+  /// 便于界面直接显示的大小
+  String get sizeText {
+    final n = blobSize ?? 0;
+    if (n < 1024) return '$n B';
+    if (n < 1024 * 1024) return '${(n / 1024).toStringAsFixed(1)} KB';
+    if (n < 1024 * 1024 * 1024) {
+      return '${(n / 1024 / 1024).toStringAsFixed(1)} MB';
+    }
+    return '${(n / 1024 / 1024 / 1024).toStringAsFixed(2)} GB';
+  }
+
   factory Message.fromJson(Map<String, dynamic> j) => Message(
         eventId: j['event_id'] as String,
         tsMs: j['ts_ms'] as int? ?? 0,
         kind: j['kind'] as String? ?? 'text',
         body: j['body'] as String? ?? '',
         sender: j['sender'] as String? ?? '',
+        blobHash: j['blob_hash'] as String?,
+        blobSize: j['blob_size'] as int?,
+        fileName: j['file_name'] as String? ?? '',
+        mime: j['mime'] as String? ?? '',
+        origin: j['origin'] as String? ?? '',
+        localPath: j['local_path'] as String?,
       );
 }
 
@@ -225,6 +260,8 @@ class AppState extends ChangeNotifier {
     if (a.isEmpty) return '地址不能为空';
     try {
       final r = await engine.call('peer.sync', {'addr': a}) as Map<String, dynamic>;
+      final peerId = r['device_id'] as String?;
+      if (peerId != null) _rememberPeer(peerId, a);
       lastSync = '已连 $a：拉取 ${r['pulled']}，推送 ${r['pushed']}';
       await _reloadSpaces();
     } on EngineError catch (e) {
@@ -267,6 +304,77 @@ class AppState extends ChangeNotifier {
       p,
     ];
     notifyListeners();
+  }
+
+  /// 正在下载的 blob（hex → 进度文案），供卡片显示"下载中"
+  final Map<String, String> downloading = {};
+
+  /// 手动同步过的对端也要记住地址，否则刚同步完就拉不了附件。
+  /// mDNS 之后若发现同一台设备，会用带名字的那条覆盖。
+  void _rememberPeer(String deviceId, String addr) {
+    final known = peers.any((p) => p.deviceId == deviceId);
+    if (known) {
+      peers = [
+        ...peers.where((p) => p.deviceId != deviceId),
+        Peer(
+          deviceId: deviceId,
+          name: peers.firstWhere((p) => p.deviceId == deviceId).name,
+          addr: addr,
+          spaces: peers.firstWhere((p) => p.deviceId == deviceId).spaces,
+        ),
+      ];
+    } else {
+      peers = [
+        ...peers,
+        Peer(
+          deviceId: deviceId,
+          name: '手动连接 ${deviceId.substring(0, 4)}',
+          addr: addr,
+          // 刚同步过同一空间，至少共享这一份
+          spaces: spaces.map((s) => s.id).toList(),
+        ),
+      ];
+    }
+    notifyListeners();
+  }
+
+  /// 按 device_id 找当前可达地址；找不到说明源设备不在线
+  String? addrFor(String deviceHex) {
+    for (final p in peers) {
+      if (p.deviceId == deviceHex) return p.addr;
+    }
+    return null;
+  }
+
+  /// 从源设备拉一个附件。返回给界面显示的结果文案。
+  Future<String> fetchBlob(String spaceId, Message m) async {
+    final engine = _engine;
+    if (engine == null) return '引擎未就绪';
+    final hash = m.blobHash;
+    if (hash == null) return '不是附件';
+
+    final addr = addrFor(m.origin);
+    if (addr == null) {
+      return '源设备不在线：文件只在 ${m.origin.substring(0, 6)}… 上，等它上线再试';
+    }
+
+    downloading[hash] = '连接中…';
+    notifyListeners();
+    try {
+      final r = await engine.call('blob.fetch', {
+        'addr': addr,
+        'hash': hash,
+        'device_id': m.origin,
+      }) as Map<String, dynamic>;
+      final bytes = (r['bytes'] as num?)?.toInt() ?? 0;
+      await messages(spaceId, force: true);
+      return '已下载 ${(bytes / 1024 / 1024).toStringAsFixed(1)} MB';
+    } on EngineError catch (e) {
+      return '下载失败：${e.message}';
+    } finally {
+      downloading.remove(hash);
+      notifyListeners();
+    }
   }
 
   int peerCountFor(String spaceId) =>
