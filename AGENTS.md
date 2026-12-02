@@ -53,13 +53,14 @@ Flutter 3.50 UI（dart:ffi，无 codegen）｜ Rust 1.100 核心（cdylib + 手�
   输码进群（Argon2id）、发消息与时间线渲染、切后台起前台服务 + `PARTIAL_WAKE_LOCK`、回前台自动释放
 
 **未做**
-- `blob.fetch` / `transfer.list` 仍是 `not_implemented`（附件下载还没接进引擎）
+- 附件：引擎已支持 `blob.fetch{addr,hash,device_id?}`（附件走 `SessionMode::Blob` 专用连接）；
+  **UI 还没做附件卡片与下载按钮**，`transfer.list` 仍是 `not_implemented`
 - 主动长连接（`peer.sync` 是一次性的；实时推送只发生在对端连入时）
 - 实时阶段传附件（现在实时阶段只跑事件帧，附件要另起会话）
 - 真机 mDNS 联调（模拟器在 NAT 后测不了；已用「手填地址」跑通跨平台同步作为替代验证）
 - 二维码、托盘、安装包
 
-**测试**：46 passing（Rust），`cargo build` 与 `flutter analyze` 均零 warning。
+**测试**：47 passing（Rust），`cargo build` 与 `flutter analyze` 均零 warning。
 
 ## 5. 怎么跑
 
@@ -156,6 +157,7 @@ adb install -r app/build/app/outputs/flutter-apk/app-debug.apk
 - 2026-11-29 邀请码模型定稿（v0.5）；产出 `protos/cozylink.proto`、`core/migrations/0001_init.sql`
 - 2026-12-02 M0 协议层跑通：framing / TLS pin / 段摘要同步 / CLI 七命令，25 tests
 - 2026-12-02 新建本文件，确立"改完即更新"规则
+- 2026-12-02 附件回源接进引擎：`SessionMode.Blob` 专用连接 + `blob.fetch`，47 tests
 - 2026-12-02 跨平台同步跑通：安卓手填地址 → 宿主机 CLI，双向各 1 条，段分隔正常
 - 2026-12-02 安卓打通：rustls 换 ring 后端、三 ABI .so、APK 装进 API 37 模拟器验证进群/发消息/保活
 - 2026-12-02 Flutter 壳：dart:ffi 绑定 + 首页/会话页 + 输码进群；Android 前台服务保活（MulticastLock/WakeLock）；Windows 可构建

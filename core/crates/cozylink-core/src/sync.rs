@@ -46,6 +46,8 @@ pub struct Ctx<'a> {
 pub struct Outcome {
     pub pushed: usize,
     pub pulled: usize,
+    /// 本次会话只用于拉附件（`SessionMode::Blob`），调用方不要接着进实时阶段
+    pub blob_only: bool,
 }
 
 pub(crate) fn frame(body: Body) -> pb::Frame {
@@ -86,6 +88,12 @@ fn space_brief(d: &DerivedSpace) -> pb::SpaceBrief {
     }
 }
 
+fn hello_with(ctx: &Ctx<'_>, mode: pb::SessionMode) -> pb::Hello {
+    let mut h = hello(ctx);
+    h.mode = mode as i32;
+    h
+}
+
 fn hello(ctx: &Ctx<'_>) -> pb::Hello {
     pb::Hello {
         device_id: ctx.device_id.clone(),
@@ -95,6 +103,7 @@ fn hello(ctx: &Ctx<'_>) -> pb::Hello {
         protocol_version: crate::PROTOCOL_VERSION.to_string(),
         features: vec!["segment-summary".into()],
         spaces: ctx.spaces.iter().map(space_brief).collect(),
+        mode: pb::SessionMode::SessionSync as i32,
     }
 }
 
@@ -198,6 +207,20 @@ where
     use tokio::io::AsyncWriteExt;
     let _ = stream.shutdown().await;
     Ok(out)
+}
+
+/// 客户端：建立一条附件专用连接（握手后即可发 `BlobFetch`）。
+/// 返回对端 Hello，便于按 device_id 记账。
+pub async fn open_blob_session<S>(stream: &mut S, ctx: &Ctx<'_>) -> Result<pb::Hello>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    write_frame(
+        stream,
+        &frame(Body::Hello(hello_with(ctx, pb::SessionMode::SessionBlob))),
+    )
+    .await?;
+    expect_hello(read_one(stream).await?)
 }
 
 /// 客户端：只做一次同步，**不关闭连接**，留给 [`crate::live`] 继续用
@@ -337,6 +360,28 @@ where
 {
     let remote_hello = expect_hello(read_one(stream).await?)?;
     write_frame(stream, &frame(Body::Hello(hello(ctx)))).await?;
+
+    // 附件专用会话：不做同步、不进实时，只按对方请求发文件
+    if remote_hello.mode == pb::SessionMode::SessionBlob as i32 {
+        let mut out = Outcome {
+            blob_only: true,
+            ..Outcome::default()
+        };
+        loop {
+            match read_frame(stream).await {
+                Ok(Some(f)) => match f.body {
+                    Some(Body::BlobFetch(req)) => {
+                        crate::transfer::serve_blob(stream, ctx.store, &ctx.device_id, &req)
+                            .await?;
+                        out.pushed += 1;
+                    }
+                    Some(_) | None => break,
+                },
+                _ => break,
+            }
+        }
+        return Ok(out);
+    }
 
     let common = common_spaces(&remote_hello.spaces, &ctx.spaces);
     let mut outcome = Outcome::default();
@@ -637,6 +682,96 @@ mod tests {
             0,
             "拒收的事件不能落库"
         );
+    }
+
+    /// 附件专用会话：Hello(mode=Blob) 之后直接送 BlobFetch，服务端不分片同步
+    #[tokio::test]
+    async fn blob_session_serves_without_sync() {
+        let space = derive("K7M9-XD4B").unwrap();
+        let dir = std::env::temp_dir().join(format!("czl-blob-sess-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let src = dir.join("photo.bin");
+        let data: Vec<u8> = (0..(300 * 1024)).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&src, &data).unwrap();
+        let hash = crate::transfer::hash_file(&src).await.unwrap();
+
+        let mut a = Store::open_memory().unwrap();
+        a.ensure_space(&space, "家").unwrap();
+        let dev_a = [7u8; 8];
+        a.upsert_blob(
+            &hash,
+            data.len() as u64,
+            "image/jpeg",
+            "photo.bin",
+            "original",
+            0,
+            0,
+            "",
+        )
+        .unwrap();
+        a.register_blob_source(&hash, &dev_a, &src, true).unwrap();
+
+        let mut b = Store::open_memory().unwrap();
+        b.ensure_space(&space, "家").unwrap();
+        let dst_root = dir.join("blobs");
+
+        let (mut sa, mut sb) = tokio::io::duplex(1 << 20);
+
+        let mut ctx_a = Ctx {
+            store: &mut a,
+            spaces: vec![space.clone()],
+            device_id: dev_a.to_vec(),
+            home_id: vec![1; 8],
+            device_name: "A".into(),
+            platform: 1,
+            blobs_root: None,
+            wanted_blobs: Vec::new(),
+        };
+        let mut ctx_b = Ctx {
+            store: &mut b,
+            spaces: vec![space.clone()],
+            device_id: vec![8; 8],
+            home_id: vec![2; 8],
+            device_name: "B".into(),
+            platform: 1,
+            blobs_root: Some(dst_root.clone()),
+            wanted_blobs: Vec::new(),
+        };
+
+        let srv = async {
+            let out = serve_session(&mut sa, &mut ctx_a).await.unwrap();
+            assert!(out.blob_only, "应识别为附件专用会话");
+            assert_eq!(out.pushed, 1);
+        };
+        let cli = async {
+            let peer = open_blob_session(&mut sb, &ctx_b).await.unwrap();
+            assert_eq!(peer.device_id, dev_a.to_vec());
+            let req = crate::proto::v1::BlobFetch {
+                blob_hash: hash.clone(),
+                role: crate::proto::v1::BlobRole::RoleOriginal as i32,
+                space_id: Vec::new(),
+            };
+            let res = crate::transfer::fetch_blob(
+                &mut sb,
+                ctx_b.store,
+                &ctx_b.device_id,
+                &peer.device_id,
+                &dst_root,
+                &req,
+            )
+            .await
+            .unwrap();
+            assert_eq!(res.bytes, data.len() as u64);
+            assert_eq!(std::fs::read(&res.path).unwrap(), data);
+            // 客户端任务结束前要关掉写端：sb 只是被借用，块退出不会释放，
+            // 服务端会一直等下一帧（这个坑在真实实现里由连接断开解决）。
+            use tokio::io::AsyncWriteExt;
+            let _ = sb.shutdown().await;
+        };
+
+        tokio::join!(srv, cli);
     }
 
     #[tokio::test]

@@ -75,7 +75,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proto::v1::{frame, Hello, Platform};
+    use crate::proto::v1::{frame, Hello, Platform, SessionMode};
 
     fn hello_frame(name: &str) -> Frame {
         Frame {
@@ -89,6 +89,7 @@ mod tests {
                 protocol_version: "1.0".into(),
                 features: vec!["segment".into()],
                 spaces: vec![],
+                mode: SessionMode::SessionSync as i32,
             })),
         }
     }

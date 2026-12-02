@@ -91,7 +91,12 @@ mod tests {
         assert_eq!(r["ok"], true);
         assert_eq!(r["result"]["reason"], "no_peer");
 
+        // blob.fetch 已接入：缺参数时报 bad_request，不再是 not_implemented
         engine.request(r#"{"method":"blob.fetch","params":{}}"#.into());
+        let r = rx.blocking_recv().unwrap();
+        assert_eq!(r["error"]["code"], "bad_request");
+
+        engine.request(r#"{"method":"transfer.list","params":{}}"#.into());
         let r = rx.blocking_recv().unwrap();
         assert_eq!(r["error"]["code"], "not_implemented");
 

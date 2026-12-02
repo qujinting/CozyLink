@@ -283,6 +283,76 @@ fn peer_json(p: &Peer) -> Value {
 
 // ---------------------------------------------------------------- 网络
 
+/// 连到持有实体的对端，按哈希拉一个附件到本地 `blobs/`。
+async fn blob_fetch_peer(
+    state: &mut State,
+    addr: &str,
+    pin: PeerPin,
+    hash: Vec<u8>,
+) -> std::result::Result<Value, ApiError> {
+    let tls = TlsIdentity::from_seed(&state.svc.identity.device.seed())
+        .map_err(|e| ApiError::new("crypto", format!("{e}")))?;
+    let cfg = tls
+        .client_config(pin)
+        .map_err(|e| ApiError::new("crypto", format!("{e}")))?;
+
+    let spaces: Vec<DerivedSpace> = state
+        .svc
+        .spaces()
+        .iter()
+        .filter_map(|v| state.svc.space(&v.id).cloned())
+        .collect();
+
+    let mut stream = transport::connect(addr, cfg)
+        .await
+        .map_err(|e| ApiError::new("net", format!("连接 {addr} 失败：{e}")))?;
+
+    // 独立连接：附件传输可能很久，不能借用 UI 的库连接
+    let mut store = Store::open(&state.db_path).map_err(|e| ApiError::new("db", format!("{e}")))?;
+    let blobs_root = std::path::Path::new(&state.db_path)
+        .parent()
+        .map(|d| d.join("blobs"))
+        .unwrap_or_else(|| std::path::PathBuf::from("blobs"));
+
+    let ctx = Ctx {
+        store: &mut store,
+        spaces,
+        device_id: state.svc.device_id().to_vec(),
+        home_id: state.svc.home_id().to_vec(),
+        device_name: state.name.clone(),
+        platform: 1,
+        blobs_root: Some(blobs_root.clone()),
+        wanted_blobs: Vec::new(),
+    };
+
+    let peer = sync::open_blob_session(&mut stream, &ctx)
+        .await
+        .map_err(|e| ApiError::new("protocol", format!("附件会话握手失败：{e}")))?;
+
+    let req = cozylink_core::proto::v1::BlobFetch {
+        blob_hash: hash,
+        role: cozylink_core::proto::v1::BlobRole::RoleOriginal as i32,
+        space_id: Vec::new(),
+    };
+
+    let res = cozylink_core::transfer::fetch_blob(
+        &mut stream,
+        ctx.store,
+        &ctx.device_id,
+        &peer.device_id,
+        &blobs_root,
+        &req,
+    )
+    .await
+    .map_err(|e| ApiError::new("transfer", format!("{e}")))?;
+
+    Ok(json!({
+        "path": res.path.display().to_string(),
+        "bytes": res.bytes,
+        "from": hex::encode(&peer.device_id),
+    }))
+}
+
 /// 入站会话：TLS 握手 → 补齐历史 → 转实时。
 ///
 /// 每个会话自己开一条 `Store` 连接，UI 的连接不受影响。
@@ -347,6 +417,10 @@ async fn serve_conn(
 
     let result: cozylink_core::Result<()> = async {
         let out = sync::serve_session(&mut stream, &mut ctx).await?;
+        if out.blob_only {
+            // 对端只是来取附件的，服务完就断开，不进实时阶段
+            return Ok(());
+        }
         let _ = msg_tx.send(json!({
             "v":1,"type":"event","kind":"sync.done",
             "data":{"pulled":out.pulled,"pushed":out.pushed,"direction":"in"}
@@ -593,7 +667,28 @@ async fn call(state: &mut State, method: &str, p: &Value) -> ApiResult {
             Ok(json!({ "synced": done, "pulled": pulled, "pushed": pushed }))
         }
 
-        "blob.fetch" | "transfer.list" => Err(ApiError::new(
+        // 从指定对端按内容哈希拉一个附件。必须连到"持有实体"的设备，
+        // 这是产品的硬约束：附件不复制、只回源。
+        "blob.fetch" => {
+            let addr = str_param(p, "addr")?.to_string();
+            let hash_hex = str_param(p, "hash")?;
+            let hash = hex::decode(hash_hex.trim())
+                .map_err(|_| ApiError::new("bad_request", "hash 应为 hex"))?;
+            let pin = match p.get("device_id").and_then(Value::as_str) {
+                Some(h) => {
+                    let bytes = hex::decode(h)
+                        .map_err(|_| ApiError::new("bad_request", "device_id 应为 hex"))?;
+                    let id: [u8; 8] = bytes
+                        .try_into()
+                        .map_err(|_| ApiError::new("bad_request", "device_id 需 8 字节"))?;
+                    PeerPin::DeviceId(id)
+                }
+                None => PeerPin::InsecureAny,
+            };
+            blob_fetch_peer(state, &addr, pin, hash).await
+        }
+
+        "transfer.list" => Err(ApiError::new(
             "not_implemented",
             format!("{method} 尚未接入引擎"),
         )),
