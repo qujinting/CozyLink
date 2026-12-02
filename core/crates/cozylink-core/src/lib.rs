@@ -8,6 +8,7 @@
 //!   - [`store`]  SQLite 持久化与段排序
 //!   - [`proto`]  protobuf 生成代码
 
+pub mod app;
 pub mod crypto;
 pub mod discovery;
 pub mod error;

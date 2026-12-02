@@ -19,12 +19,23 @@ pub struct Store {
 
 #[derive(Debug, Clone)]
 pub struct TimelineRow {
+    /// 事件 id，UI 用作列表 key
+    pub event_id: Vec<u8>,
     pub segment_id: Vec<u8>,
     pub segment_start_ts: i64,
     pub ts_ms: i64,
     pub kind: String,
     pub body: String,
     pub sender_device: String,
+}
+
+/// 空间行
+#[derive(Debug, Clone)]
+pub struct SpaceRow {
+    pub id: Vec<u8>,
+    pub code_norm: String,
+    pub name: String,
+    pub created_at: i64,
 }
 
 /// 段水位：同步时用来算差异
@@ -106,6 +117,24 @@ impl Store {
     }
 
     /// 写入（或补齐）一个空间
+    /// 本地已加入的空间。`code_norm` 存的是归一化码，用于重建 `space_key`。
+    pub fn list_spaces(&self) -> Result<Vec<SpaceRow>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, code_norm, name, created_at FROM space ORDER BY created_at ASC")?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(SpaceRow {
+                    id: r.get(0)?,
+                    code_norm: r.get(1)?,
+                    name: r.get(2)?,
+                    created_at: r.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     pub fn ensure_space(&self, d: &DerivedSpace, name: &str) -> Result<()> {
         self.conn.execute(
             "INSERT INTO space(id, code_norm, name, created_at)
@@ -236,8 +265,8 @@ impl Store {
     /// 按"段间整块、段内顺序"返回时间线
     pub fn timeline(&self, space_id: &[u8]) -> Result<Vec<TimelineRow>> {
         let mut stmt = self.conn.prepare(
-            "SELECT m.segment_id, s.start_ts, m.ts_ms, m.kind,
-                    coalesce(m.body, ''), hex(m.sender_device)
+            "SELECT m.event_id, m.segment_id, s.start_ts, m.ts_ms, m.kind,
+                    coalesce(m.body, ''), lower(hex(m.sender_device))
              FROM message m
              JOIN segment s ON s.id = m.segment_id
              WHERE m.space_id = ?1
@@ -247,12 +276,13 @@ impl Store {
         let rows = stmt
             .query_map(params![space_id], |r| {
                 Ok(TimelineRow {
-                    segment_id: r.get(0)?,
-                    segment_start_ts: r.get(1)?,
-                    ts_ms: r.get(2)?,
-                    kind: r.get(3)?,
-                    body: r.get(4)?,
-                    sender_device: r.get(5)?,
+                    event_id: r.get(0)?,
+                    segment_id: r.get(1)?,
+                    segment_start_ts: r.get(2)?,
+                    ts_ms: r.get(3)?,
+                    kind: r.get(4)?,
+                    body: r.get(5)?,
+                    sender_device: r.get(6)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;

@@ -1,0 +1,17 @@
+[package]
+name = "cozylink-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CozyLink C ABI（供 Flutter 通过 dart:ffi 调用）"
+
+[lib]
+name = "cozylink_ffi"
+# cdylib 给 Flutter 动态加载；rlib 给测试与 CLI 直接调用
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+cozylink-core = { path = "../cozylink-core" }
+tokio = { workspace = true }
+hex = { workspace = true }
+serde_json = { workspace = true }

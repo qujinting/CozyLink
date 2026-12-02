@@ -24,7 +24,7 @@
 
 ## 3. 技术栈（已定稿，别再选型）
 
-Flutter 3.50 UI ｜ Rust 1.100 核心（cdylib + flutter_rust_bridge）｜ tokio ｜ **TCP + TLS 1.3**（不是 QUIC）｜ mDNS（mdns-sd）｜ protobuf(prost) ｜ SQLite(rusqlite, WAL, FTS5 trigram) ｜ BLAKE3 ｜ XChaCha20-Poly1305 ｜ Ed25519
+Flutter 3.50 UI ｜ Rust 1.100 核心（cdylib + 手写 C ABI/JSON）｜ tokio ｜ **TCP + TLS 1.3**（不是 QUIC）｜ mDNS（mdns-sd）｜ protobuf(prost) ｜ SQLite(rusqlite, WAL, FTS5 trigram) ｜ BLAKE3 ｜ XChaCha20-Poly1305 ｜ Ed25519
 
 ## 4. 现状（每轮更新）
 
@@ -39,13 +39,17 @@ Flutter 3.50 UI ｜ Rust 1.100 核心（cdylib + flutter_rust_bridge）｜ tokio
 - `transfer` 单源分块传输：256 KiB/块、位图续传、BLAKE3 校验、可读错误码
 - `discovery` mDNS 广播 + 浏览，`PeerPin::DeviceId` 按广播的 device_id pin 证书；多候选地址按序重试
 - `live` 长连接实时阶段：双向推送、20s 心跳、75s 判定对端失联
+- `app` 用例层：开库、加入空间、发文本、读时间线（FFI 与 CLI 共用）
+- `cozylink-ffi` 7 个导出函数，JSON 请求/应答 + 事件回调，含 C 头文件
 - CLI：`gen / space / init / selftest / serve / sync / discover / find / demo`
 
 **未做**
+- FFI 的网络能力：`sync.now` / `blob.fetch` / `transfer.list` 仍是 `not_implemented`
+- 引擎内的监听端口与长会话（要先解决 Store 单连接问题，见第 7 节）
 - 实时阶段传附件（现在实时阶段只跑事件帧，附件要另起会话）
 - Flutter 壳、二维码、托盘、安装包
 
-**测试**：37 passing，`cargo build` 零 warning。
+**测试**：44 passing，`cargo build` 零 warning。
 
 ## 5. 怎么跑
 
@@ -86,13 +90,19 @@ cargo run -p cozylink-cli -- sync  <tmp>/b.db K7M9-XD4B --addr 127.0.0.1:47421
 - 展示顺序：段间按 `start_ts`，段内按 `lamport`/`ts_ms`；协议层不管排序
 - 发现：`_cozylink._tcp.local.`，TXT `did/nm/pf/sp`，**不含码**；连接用 `did` pin 证书（`PeerPin::DeviceId`），spaces 最多 8 个
 - 实时：`sync::*_session` 之后接 `live::run`；读必须独立任务（select 取消会截断帧）；`Ping` 20s / 空闲 75s 判死
+- FFI：`czl_open(config)` → `czl_set_event_cb` → `czl_request(json)` 返回 id → 回调拿
+  `{"type":"reply","id":N,"ok":..}`；事件 `{"type":"event","kind":..}`；头文件在 `core/crates/cozylink-ffi/include/`
+- **Store 不是 Sync**（rusqlite 语句缓存是 RefCell）：引擎用 current-thread runtime + LocalSet，
+  状态只能单线程持有。将来给引擎加监听端口时，**每个会话要另开一个 Store 连接**（WAL 允许），
+  否则长会话会锁死 UI 的请求
 
 ## 8. 待办（优先级）
 
-1. **P0 Flutter 壳**：会话列表 / 输入码进群 / 传输中心（当前只有 CLI）
-2. **P1 传输独立数据连接**：附件与控制帧共用一条 TLS 连接，大文件期间消息会排队
-3. P1 媒体消息投影、二维码、实时阶段内传附件
-4. P2 离线包导出导入、托盘驻留
+1. **P0 Flutter 壳**：会话列表 / 输入码进群 / 传输中心（FFI 已备好，UI 未建）
+2. **P0 引擎接网络**：监听端口 + 会话 + 推送；注意每会话独立 Store 连接
+3. **P1 传输独立数据连接**：附件与控制帧共用一条 TLS 连接，大文件期间消息会排队
+4. P1 媒体消息投影、二维码、实时阶段内传附件
+5. P2 离线包导出导入、托盘驻留
 
 ## 9. 变更日志（只追加，一行一条）
 
@@ -100,6 +110,7 @@ cargo run -p cozylink-cli -- sync  <tmp>/b.db K7M9-XD4B --addr 127.0.0.1:47421
 - 2026-11-29 邀请码模型定稿（v0.5）；产出 `protos/cozylink.proto`、`core/migrations/0001_init.sql`
 - 2026-12-02 M0 协议层跑通：framing / TLS pin / 段摘要同步 / CLI 七命令，25 tests
 - 2026-12-02 新建本文件，确立"改完即更新"规则
+- 2026-12-02 FFI 边界定稿：`app` 用例层 + `cozylink-ffi`（7 个 C 函数、JSON 信封），44 tests
 - 2026-12-02 实时阶段跑通：`live` 模块双向推送 + 心跳，`serve/find --live`，37 tests
 - 2026-12-02 mDNS 发现跑通：广播 + 浏览 + `--addr` 免填，`discover`/`find` 两命令，35 tests
 - 2026-12-02 附件传输跑通：单源 256KiB 分块 + 位图续传 + 校验，demo 8MiB 92MiB/s，29 tests

@@ -1,0 +1,144 @@
+//! CozyLink 的 C ABI 边界。
+//!
+//! 设计目标是**薄**：这里只做三件事——把 JSON 送进引擎、把 JSON 事件送出去、
+//! 管住指针生命周期。所有业务语义在 `cozylink-core::app`。
+//!
+//! Dart 侧约定：
+//!   1. `czl_open({"db": "..."})` 拿到句柄；
+//!   2. `czl_set_event_cb` 注册回调（在引擎线程上调用，回调里不要反向同步调用 `czl_request`）；
+//!   3. `czl_request` 只投递，返回 id；结果与事件都从回调里来；
+//!   4. 退出时 `czl_close`。
+//!
+//! 帧格式（回调与请求共用）：
+//!   - 应答 `{"v":1,"type":"reply","id":N,"ok":true,"result":{...}}`
+//!   - 失败 `{"v":1,"type":"reply","id":N,"ok":false,"error":{"code":"..","message":".."}}`
+//!   - 事件 `{"v":1,"type":"event","kind":"peer.up","data":{...}}`
+
+mod engine;
+
+pub use engine::{czl_close, czl_last_error, czl_open, czl_request, czl_set_event_cb};
+pub use engine::{czl_string_free, czl_version, Engine, EventCallback};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::CString;
+    use std::sync::mpsc as std_mpsc;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    fn tmp_db(tag: &str) -> String {
+        let p = std::env::temp_dir().join(format!("czl-ffi-{tag}-{}.db", std::process::id()));
+        for s in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{}", p.display(), s));
+        }
+        p.to_string_lossy().to_string()
+    }
+
+    #[test]
+    fn reply_carries_result_and_id() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let cfg = serde_json::json!({ "db": tmp_db("reply") });
+        let engine = Engine::open_with_sink_for_test(&cfg, tx).unwrap();
+
+        let id = engine
+            .request(r#"{"method":"space.add","params":{"code":"K7M9-XD4B","name":"家"}}"#.into());
+        assert!(id > 0);
+
+        let reply = rx.blocking_recv().expect("应有应答");
+        assert_eq!(reply["type"], "reply");
+        assert_eq!(reply["id"], id);
+        assert_eq!(reply["ok"], true);
+        let sid = reply["result"]["space_id"].as_str().unwrap().to_string();
+        assert_eq!(
+            sid,
+            cozylink_core::space::derive("K7M9-XD4B")
+                .unwrap()
+                .space_id_hex()
+        );
+
+        // 发一条再读回来
+        let send =
+            format!(r#"{{"method":"message.send","params":{{"space":"{sid}","text":"你好"}}}}"#);
+        engine.request(send);
+        let r = rx.blocking_recv().unwrap();
+        assert_eq!(r["ok"], true, "{r}");
+
+        let list =
+            format!(r#"{{"method":"message.list","params":{{"space":"{sid}","limit":10}}}}"#);
+        engine.request(list);
+        let r = rx.blocking_recv().unwrap();
+        assert_eq!(r["result"][0]["body"], "你好");
+
+        engine.close();
+    }
+
+    #[test]
+    fn errors_are_structured() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let cfg = serde_json::json!({ "db": tmp_db("err") });
+        let engine = Engine::open_with_sink_for_test(&cfg, tx).unwrap();
+
+        engine.request(r#"{"method":"space.derive","params":{"code":"ab"}}"#.into());
+        let r = rx.blocking_recv().unwrap();
+        assert_eq!(r["ok"], false);
+        assert_eq!(r["error"]["code"], "invalid_code");
+        assert!(!r["error"]["message"].as_str().unwrap().is_empty());
+
+        engine.request(r#"{"method":"sync.now","params":{}}"#.into());
+        let r = rx.blocking_recv().unwrap();
+        assert_eq!(r["error"]["code"], "not_implemented");
+
+        engine.request("{ not json".into());
+        let r = rx.blocking_recv().unwrap();
+        assert_eq!(r["error"]["code"], "bad_request");
+
+        engine.close();
+    }
+
+    // ---------- 真实 C ABI 冒烟：模拟 Dart 那边的调用方式 ----------
+
+    static COLLECTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static WAKE: Mutex<Option<std_mpsc::Sender<String>>> = Mutex::new(None);
+
+    extern "C" fn on_event(
+        json: *const std::ffi::c_char,
+        len: usize,
+        _user: *mut std::ffi::c_void,
+    ) {
+        let bytes = unsafe { std::slice::from_raw_parts(json as *const u8, len) };
+        let text = String::from_utf8_lossy(bytes).to_string();
+        COLLECTED.lock().unwrap().push(text.clone());
+        if let Some(tx) = WAKE.lock().unwrap().as_ref() {
+            let _ = tx.send(text);
+        }
+    }
+
+    #[test]
+    fn c_abi_smoke() {
+        let (tx, rx) = std_mpsc::channel::<String>();
+        *WAKE.lock().unwrap() = Some(tx);
+
+        // 路径含反斜杠，必须由 serde 负责转义
+        let cfg = CString::new(serde_json::json!({ "db": tmp_db("abi") }).to_string()).unwrap();
+        let e = czl_open(cfg.as_ptr());
+        assert!(!e.is_null(), "czl_open 失败");
+
+        assert_eq!(czl_set_event_cb(e, Some(on_event), std::ptr::null_mut()), 0);
+
+        let req = CString::new(r#"{"method":"identity.get","params":{}}"#).unwrap();
+        let id = czl_request(e, req.as_ptr());
+        assert!(id > 0);
+
+        let got = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("回调应被调用");
+        let v: serde_json::Value = serde_json::from_str(&got).unwrap();
+        assert_eq!(v["id"], id);
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["result"]["device_id"].as_str().unwrap().len(), 16);
+
+        czl_close(e);
+        *WAKE.lock().unwrap() = None;
+    }
+}

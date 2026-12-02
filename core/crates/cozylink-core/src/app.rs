@@ -1,0 +1,296 @@
+//! 应用层用例：把"打开库 / 加入空间 / 发消息 / 读时间线"这些动作从 UI 与 CLI 里抽出来。
+//!
+//! 为什么单独一层：Flutter 通过 FFI 只能调到这里，CLI 也调这里，
+//! 两条入口共用同一份语义，不会出现"CLI 能发、App 发出去的事件格式不一样"。
+
+use crate::crypto::DeviceIdentity;
+use crate::event::{build, text_payload, EventDraft};
+use crate::proto::v1::EventType;
+use crate::space::{self, DerivedSpace};
+use crate::store::{now_ms, Store};
+
+use crate::error::{Error, Result};
+
+/// 本地身份：设备密钥 + Home（一个人的多台设备共享）
+pub struct Identity {
+    pub device: DeviceIdentity,
+    pub home: [u8; 8],
+}
+
+/// 空间视图：给 UI 直接用的形态
+#[derive(Debug, Clone)]
+pub struct SpaceView {
+    pub id: [u8; 8],
+    pub code: String,
+    pub name: String,
+}
+
+/// 消息视图
+#[derive(Debug, Clone)]
+pub struct MessageView {
+    pub event_id: Vec<u8>,
+    pub ts_ms: i64,
+    pub kind: String,
+    pub body: String,
+    /// 发送方 device_id（hex）
+    pub sender: String,
+}
+
+pub struct Service {
+    store: Store,
+    /// 当前已加载的空间（码 → 派生结果）
+    spaces: Vec<(DerivedSpace, String)>,
+    pub identity: Identity,
+}
+
+impl Service {
+    /// 打开数据库并恢复身份与已加入的空间。
+    pub fn open(db: impl AsRef<std::path::Path>) -> Result<Self> {
+        let store = Store::open(db)?;
+        let device = load_identity(&store)?;
+        let home = load_home(&store)?;
+
+        let mut spaces = Vec::new();
+        for row in store.list_spaces()? {
+            // 码存在库里，密钥由码派生，所以重启后无需再输码
+            let d = space::derive_normalized(&row.code_norm);
+            spaces.push((d, row.name));
+        }
+
+        Ok(Self {
+            store,
+            spaces,
+            identity: Identity { device, home },
+        })
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    pub fn store_mut(&mut self) -> &mut Store {
+        &mut self.store
+    }
+
+    pub fn device_id(&self) -> [u8; 8] {
+        self.identity.device.device_id()
+    }
+
+    pub fn home_id(&self) -> [u8; 8] {
+        self.identity.home
+    }
+
+    pub fn spaces(&self) -> Vec<SpaceView> {
+        self.spaces
+            .iter()
+            .map(|(d, name)| SpaceView {
+                id: d.space_id,
+                code: d.normalized.clone(),
+                name: name.clone(),
+            })
+            .collect()
+    }
+
+    pub fn space(&self, id: &[u8]) -> Option<&DerivedSpace> {
+        self.spaces
+            .iter()
+            .find(|(d, _)| d.space_id[..] == *id)
+            .map(|(d, _)| d)
+    }
+
+    /// 输码即加入（码即身份，无需任何人放行）。重复加入只是改名字。
+    pub fn add_space(&mut self, code: &str, name: &str) -> Result<SpaceView> {
+        let d = space::derive(code)?;
+        let name = if name.trim().is_empty() {
+            "未命名空间".to_string()
+        } else {
+            name.trim().to_string()
+        };
+        self.store.ensure_space(&d, &name)?;
+
+        match self
+            .spaces
+            .iter_mut()
+            .find(|(s, _)| s.space_id == d.space_id)
+        {
+            Some(slot) => slot.1 = name.clone(),
+            None => self.spaces.push((d.clone(), name.clone())),
+        }
+
+        Ok(SpaceView {
+            id: d.space_id,
+            code: d.normalized,
+            name,
+        })
+    }
+
+    /// 本机在该空间使用的段：首次写入时随机生成并记住，
+    /// 保证同一台设备的连续消息落在同一段里（合并时才不会碎成多块）。
+    fn local_segment(&mut self, d: &DerivedSpace) -> Result<Vec<u8>> {
+        use rand::RngCore;
+        let key = format!("segment:{}", d.space_id_hex());
+        let seg = match self.store.get_setting(&key)? {
+            Some(h) => hex::decode(h)?,
+            None => {
+                let mut s = vec![0u8; 16];
+                rand::thread_rng().fill_bytes(&mut s);
+                self.store.put_setting(&key, &hex::encode(&s))?;
+                s
+            }
+        };
+        self.store
+            .ensure_segment(&seg, &d.space_id, b"placeholder", now_ms())?;
+        Ok(seg)
+    }
+
+    /// 发一条文本。先落库再返回，网络推送由调用方决定（即时或下次相遇）。
+    pub fn send_text(&mut self, space_id: &[u8], text: &str) -> Result<MessageView> {
+        let d = self
+            .space(space_id)
+            .ok_or_else(|| Error::Codec("空间不存在，先加入空间".into()))?
+            .clone();
+
+        let seg = self.local_segment(&d)?;
+        let lamport = self.store.max_lamport(&d.space_id)? + 1;
+        let ev = build(
+            &d.space_key,
+            &self.identity.device,
+            EventDraft {
+                space_id: &d.space_id,
+                segment_id: &seg,
+                home_id: &self.identity.home,
+                lamport,
+                ts_ms: now_ms(),
+                etype: EventType::EventMessage,
+                payload: text_payload(text, None),
+                parents: vec![],
+            },
+        )?;
+        self.store.insert_text_event(&ev, text)?;
+
+        Ok(MessageView {
+            event_id: ev.id.clone(),
+            ts_ms: ev.ts_ms,
+            kind: "text".into(),
+            body: text.to_string(),
+            sender: hex::encode(self.device_id()),
+        })
+    }
+
+    /// 最近 `limit` 条消息（按时间线顺序返回，即"段整块 + 段内顺序"）
+    pub fn messages(&self, space_id: &[u8], limit: usize) -> Result<Vec<MessageView>> {
+        let rows = self.store.timeline(space_id)?;
+        let skip = rows.len().saturating_sub(limit);
+        Ok(rows
+            .into_iter()
+            .skip(skip)
+            .map(|r| MessageView {
+                event_id: r.event_id,
+                ts_ms: r.ts_ms,
+                kind: r.kind,
+                body: r.body,
+                sender: r.sender_device,
+            })
+            .collect())
+    }
+
+    /// 一条事件（用于发送后推送）
+    pub fn event(&self, id: &[u8]) -> Result<Option<crate::proto::v1::Event>> {
+        self.store.get_event(id)
+    }
+}
+
+fn load_identity(store: &Store) -> Result<DeviceIdentity> {
+    if let Some(h) = store.get_setting("device_seed")? {
+        let bytes = hex::decode(h).map_err(|e| Error::Codec(format!("device_seed 损坏：{e}")))?;
+        let seed: [u8; 32] = bytes
+            .try_into()
+            .map_err(|_| Error::Codec("device_seed 长度错误".into()))?;
+        return Ok(DeviceIdentity::from_seed(&seed));
+    }
+    let id = DeviceIdentity::generate();
+    store.put_setting("device_seed", &hex::encode(id.seed()))?;
+    Ok(id)
+}
+
+fn load_home(store: &Store) -> Result<[u8; 8]> {
+    if let Some(h) = store.get_setting("home_id")? {
+        let bytes = hex::decode(h)?;
+        if let Ok(v) = <[u8; 8]>::try_from(bytes.as_slice()) {
+            return Ok(v);
+        }
+    }
+    use rand::RngCore;
+    let mut home = [0u8; 8];
+    rand::thread_rng().fill_bytes(&mut home);
+    store.put_setting("home_id", &hex::encode(home))?;
+    Ok(home)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(tag: &str) -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!("czl-app-{tag}-{}.db", std::process::id()));
+        for s in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{}", p.display(), s));
+        }
+        p
+    }
+
+    #[test]
+    fn identity_survives_reopen() {
+        let db = tmp("id");
+        let a = Service::open(&db).unwrap();
+        let id1 = a.device_id();
+        let home1 = a.home_id();
+        drop(a);
+
+        let b = Service::open(&db).unwrap();
+        assert_eq!(b.device_id(), id1, "设备身份不能每次启动都变");
+        assert_eq!(b.home_id(), home1);
+    }
+
+    #[test]
+    fn add_space_can_be_reopened_by_code() {
+        let db = tmp("space");
+        let mut s = Service::open(&db).unwrap();
+        let v = s.add_space("K7M9-XD4B", "家").unwrap();
+        drop(s);
+
+        // 重启后不需要再输码：库里存了归一化码
+        let s = Service::open(&db).unwrap();
+        let list = s.spaces();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, v.id);
+        assert_eq!(list[0].name, "家");
+        assert!(s.space(&v.id).is_some(), "重启后应能直接用它发消息");
+    }
+
+    #[test]
+    fn send_text_appends_in_order() {
+        let db = tmp("send");
+        let mut s = Service::open(&db).unwrap();
+        let v = s.add_space("K7M9-XD4B", "家").unwrap();
+        s.send_text(&v.id, "第一条").unwrap();
+        s.send_text(&v.id, "第二条").unwrap();
+
+        let msgs = s.messages(&v.id, 10).unwrap();
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[1].body, "第二条");
+        assert_eq!(msgs[1].sender, hex::encode(s.device_id()));
+
+        // limit 取最近 N 条
+        let last = s.messages(&v.id, 1).unwrap();
+        assert_eq!(last[0].body, "第二条");
+    }
+
+    #[test]
+    fn send_to_unknown_space_fails() {
+        let db = tmp("unknown");
+        let mut s = Service::open(&db).unwrap();
+        let err = s.send_text(&[9u8; 8], "hi").unwrap_err();
+        assert!(format!("{err}").contains("先加入空间"));
+    }
+}

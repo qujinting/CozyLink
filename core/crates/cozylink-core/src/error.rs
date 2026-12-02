@@ -31,4 +31,7 @@ pub enum Error {
 
     #[error("发现服务错误：{0}")]
     Discovery(String),
+
+    #[error("hex 解码失败：{0}")]
+    Hex(#[from] hex::FromHexError),
 }
