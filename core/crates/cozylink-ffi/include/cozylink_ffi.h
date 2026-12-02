@@ -8,7 +8,8 @@
  *   4. czl_close(e)             -> 停线程并释放
  *
  * 内存约定：
- *   - 回调里的 json 指针只在回调期间有效，**不要**保存。
+ *   - 回调收到的 json 由 Rust 分配，**调用方负责 czl_string_free**；
+ *     这是为了配合 Dart 的异步回调（NativeCallable.listener）。
  *   - czl_last_error 返回的字符串需要 czl_string_free 释放。
  *   - czl_version 返回静态字符串，**不要**释放。
  *

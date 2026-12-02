@@ -32,7 +32,11 @@ use cozylink_core::transport::{self, PeerPin, TlsIdentity};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
-/// 事件回调：`json` 指向 UTF-8 文本，`len` 为字节数，**仅在调用期间有效**
+/// 事件回调：`json` 指向 UTF-8 文本，`len` 为字节数。
+///
+/// 内存所有权：`json` 由 Rust 分配并**交给回调方释放**（`czl_string_free`）。
+/// 原因是 Dart 的 `NativeCallable.listener` 是异步投递，回调真正执行时
+/// Rust 早已返回，若由 Rust 及时释放，读到的是野指针。
 pub type EventCallback = extern "C" fn(json: *const c_char, len: usize, user: *mut c_void);
 
 pub(crate) enum Sink {
@@ -51,9 +55,12 @@ impl Sink {
             Sink::None => {}
             Sink::Ffi { cb, user } => {
                 let text = v.to_string();
-                if let Ok(c) = CString::new(text) {
-                    cb(c.as_ptr(), c.as_bytes().len(), *user as *mut c_void);
-                }
+                let Ok(c) = CString::new(text) else { return };
+                let len = c.as_bytes().len();
+                // 不能传 c.as_ptr() 就丢：Dart 的 NativeCallable.listener 是异步投递的，
+                // 回调真正执行时这块内存已经释放，读到的是野指针。
+                // 因此把所有权交出去，由接收方调用 czl_string_free。
+                cb(c.into_raw(), len, *user as *mut c_void);
             }
             #[cfg(test)]
             Sink::Test(tx) => {

@@ -12,6 +12,7 @@
 | # | 约束 | 原因 |
 |---|---|---|
 | 1 | 无服务端、无守护进程。Rust 核心是同进程 cdylib，关窗即退出 | 用户明确不要常驻服务 |
+| 1a | **唯一例外（Android）**：切到后台且引擎仍在工作时，起前台服务 + 唤醒锁；回前台立刻释放；`START_NOT_STICKY`，被杀不自动重启 | 2026-12-02 用户要求"切后台不能中断下载"。范围限于"有活的期间"，不是常驻 |
 | 2 | 纯局域网，不做公网中继 | 定位就是替代"平板↔手机"的本地互联 |
 | 3 | **邀请码 = 群身份 + 群密钥**（`space_id=BLAKE3(code)`，`key=Argon2id(code)`） | 免密钥分发、免审批、离线可建群 |
 | 4 | 同码自动合并，**按段整块拼接**，不按时间戳交错 | 否则会拼出没发生过的对话 |
@@ -24,7 +25,7 @@
 
 ## 3. 技术栈（已定稿，别再选型）
 
-Flutter 3.50 UI ｜ Rust 1.100 核心（cdylib + 手写 C ABI/JSON）｜ tokio ｜ **TCP + TLS 1.3**（不是 QUIC）｜ mDNS（mdns-sd）｜ protobuf(prost) ｜ SQLite(rusqlite, WAL, FTS5 trigram) ｜ BLAKE3 ｜ XChaCha20-Poly1305 ｜ Ed25519
+Flutter 3.50 UI（dart:ffi，无 codegen）｜ Rust 1.100 核心（cdylib + 手写 C ABI/JSON）｜ tokio ｜ **TCP + TLS 1.3**（不是 QUIC）｜ mDNS（mdns-sd）｜ protobuf(prost) ｜ SQLite(rusqlite, WAL, FTS5 trigram) ｜ BLAKE3 ｜ XChaCha20-Poly1305 ｜ Ed25519
 
 ## 4. 现状（每轮更新）
 
@@ -44,14 +45,18 @@ Flutter 3.50 UI ｜ Rust 1.100 核心（cdylib + 手写 C ABI/JSON）｜ tokio �
 - 引擎网络：`engine.start` 绑定端口 + mDNS 广播 + 接受循环，每会话独立 Store 连接；
   `peer.sync` 直连同步，`sync.now` 遍历 mDNS 对端；入站实时事件转 `message.new`
 - CLI：`gen / space / init / selftest / serve / sync / discover / find / demo`
+- `app/` Flutter 壳：首页（本机身份 + 空间列表 + 输码进群）、会话页（消息流 + 发送 + 手动同步）
+- `app/lib/native.dart` dart:ffi 绑定：请求返回 Future、事件走 Stream；`tool/ffi_smoke.dart` 无窗口跑通全链路
+- Android 侧：`MainActivity`（MulticastLock / 应用目录 / 保活开关）+ `KeepAliveService`（前台服务 + partial WakeLock）
 
 **未做**
 - `blob.fetch` / `transfer.list` 仍是 `not_implemented`（附件下载还没接进引擎）
 - 主动长连接（`peer.sync` 是一次性的；实时推送只发生在对端连入时）
 - 实时阶段传附件（现在实时阶段只跑事件帧，附件要另起会话）
-- Flutter 壳、二维码、托盘、安装包
+- Android 真机编译与验证（本机无 Android SDK/NDK，代码未编译过）
+- 二维码、托盘、安装包
 
-**测试**：46 passing，`cargo build` 零 warning。
+**测试**：46 passing（Rust），`cargo build` 与 `flutter analyze` 均零 warning。
 
 ## 5. 怎么跑
 
@@ -64,6 +69,13 @@ cargo run -p cozylink-cli -- demo K7M9-XD4B # 单进程双端，真实 TCP+TLS
 # 双进程（db 路径用临时目录占位，别照抄）
 cargo run -p cozylink-cli -- serve <tmp>/a.db K7M9-XD4B --addr 127.0.0.1:47421
 cargo run -p cozylink-cli -- sync  <tmp>/b.db K7M9-XD4B --addr 127.0.0.1:47421
+```
+
+```bash
+# Flutter 壳（先编引擎，否则运行时报找不到库）
+scripts/build-native.ps1            # 或 ./scripts/build-native.sh
+cd app && flutter run -d windows
+cd app && dart run tool/ffi_smoke.dart   # 无窗口跑一遍 FFI
 ```
 
 **工具链：只记怎么找，不记在哪**
@@ -81,7 +93,11 @@ cargo run -p cozylink-cli -- sync  <tmp>/b.db K7M9-XD4B --addr 127.0.0.1:47421
 4. **未知 `segment_id` 要先建占位段行**，否则外键挡住写入；`start_ts` 取首条事件时间。
 5. **FTS5 的 `unicode61` 不切中文**，整句被当一个 token。必须用 `trigram`；1~2 字查询走 `LIKE '%x%'`。
 6. **`max(lamport)` 空表返回 NULL**，用 `coalesce(max(...),0)`。
-7. **Argon2 在 debug 下 1.1s**，已给依赖单独开 `opt-level=3`，降到 66ms。
+7. **回调字符串所有权在接收方**。Dart 的 `NativeCallable.listener` 是**异步**投递，Rust 传 `c.as_ptr()` 后立刻释放，Dart 读到的是野指针（表现为 JSON 从中间截断、解析失败）。现在 Rust `into_raw` 交所有权，Dart 读完调 `czl_string_free`。
+8. **不要用 path_provider**。它带 Windows 原生插件，`flutter build windows` 会要求"开发者模式"符号链接。改为环境变量 + 一个 MethodChannel（`appDir`）。
+9. **Flutter 3.50 把 material 拆到了 `material_ui`**，`package:flutter/material.dart` 会报 deprecated；新代码用 `package:material_ui/material_ui.dart`。
+10. **CMake 是多配置生成器**：`CMAKE_BUILD_TYPE` 在 configure 阶段是空的，用 `install(... CONFIGURATIONS Debug)` 或 `CMAKE_INSTALL_CONFIG_NAME`，否则永远走 else 分支。
+11. **Argon2 在 debug 下 1.1s**，已给依赖单独开 `opt-level=3`，降到 66ms。
 
 ## 7. 协议速查（改协议前必看）
 
@@ -97,13 +113,14 @@ cargo run -p cozylink-cli -- sync  <tmp>/b.db K7M9-XD4B --addr 127.0.0.1:47421
 - 每个网络会话**另开一条 Store 连接**（WAL + busy_timeout），共用会锁死 UI 请求
 - FFI：`czl_open(config)` → `czl_set_event_cb` → `czl_request(json)` 返回 id → 回调拿
   `{"type":"reply","id":N,"ok":..}`；事件 `{"type":"event","kind":..}`；头文件在 `core/crates/cozylink-ffi/include/`
+- **回调里的字符串由接收方释放**（`czl_string_free`）；Rust 只负责分配
 - **Store 不是 Sync**（rusqlite 语句缓存是 RefCell）：引擎用 current-thread runtime + LocalSet，
   状态只能单线程持有。将来给引擎加监听端口时，**每个会话要另开一个 Store 连接**（WAL 允许），
   否则长会话会锁死 UI 的请求
 
 ## 8. 待办（优先级）
 
-1. **P0 Flutter 壳**：会话列表 / 输入码进群 / 传输中心（FFI 与网络都已备好，UI 未建）
+1. **P0 Android 打通**：装 SDK/NDK，`scripts/build-native.sh android`，真机验证 mDNS 与保活
 2. **P1 附件下载接进引擎**：`blob.fetch` / `transfer.list`
 3. **P1 传输独立数据连接**：附件与控制帧共用一条 TLS 连接，大文件期间消息会排队
 4. P1 媒体消息投影、二维码、实时阶段内传附件
@@ -115,6 +132,7 @@ cargo run -p cozylink-cli -- sync  <tmp>/b.db K7M9-XD4B --addr 127.0.0.1:47421
 - 2026-11-29 邀请码模型定稿（v0.5）；产出 `protos/cozylink.proto`、`core/migrations/0001_init.sql`
 - 2026-12-02 M0 协议层跑通：framing / TLS pin / 段摘要同步 / CLI 七命令，25 tests
 - 2026-12-02 新建本文件，确立"改完即更新"规则
+- 2026-12-02 Flutter 壳：dart:ffi 绑定 + 首页/会话页 + 输码进群；Android 前台服务保活（MulticastLock/WakeLock）；Windows 可构建
 - 2026-12-02 引擎接网络：监听 + 内嵌广播 + 会话/实时，`peer.sync`/`sync.now` 可用；拒收不可解密事件，46 tests
 - 2026-12-02 FFI 边界定稿：`app` 用例层 + `cozylink-ffi`（7 个 C 函数、JSON 信封），44 tests
 - 2026-12-02 实时阶段跑通：`live` 模块双向推送 + 心跳，`serve/find --live`，37 tests

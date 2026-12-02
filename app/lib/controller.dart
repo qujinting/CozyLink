@@ -1,0 +1,283 @@
+/// 应用状态：把 FFI 的"请求/事件"翻译成界面能直接用的模型。
+///
+/// 只有这一层知道引擎的存在；页面只订阅 [AppState]。
+library;
+
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+
+import 'keepalive.dart';
+import 'native.dart';
+import 'paths.dart';
+
+class Space {
+  Space({required this.id, required this.code, required this.name});
+
+  final String id;
+  final String code;
+  final String name;
+
+  factory Space.fromJson(Map<String, dynamic> j) => Space(
+        id: j['space_id'] as String,
+        code: j['code'] as String? ?? '',
+        name: j['name'] as String? ?? '未命名空间',
+      );
+}
+
+class Peer {
+  Peer({
+    required this.deviceId,
+    required this.name,
+    required this.addr,
+    required this.spaces,
+  });
+
+  final String deviceId;
+  final String name;
+  final String addr;
+  final List<String> spaces;
+
+  bool shares(String spaceId) => spaces.contains(spaceId);
+
+  factory Peer.fromJson(Map<String, dynamic> j) => Peer(
+        deviceId: j['device_id'] as String,
+        name: j['name'] as String? ?? '未知设备',
+        addr: j['addr'] as String? ?? '',
+        spaces: (j['spaces'] as List?)?.cast<String>() ?? const [],
+      );
+}
+
+class Message {
+  Message({
+    required this.eventId,
+    required this.tsMs,
+    required this.kind,
+    required this.body,
+    required this.sender,
+  });
+
+  final String eventId;
+  final int tsMs;
+  final String kind;
+  final String body;
+  final String sender;
+
+  factory Message.fromJson(Map<String, dynamic> j) => Message(
+        eventId: j['event_id'] as String,
+        tsMs: j['ts_ms'] as int? ?? 0,
+        kind: j['kind'] as String? ?? 'text',
+        body: j['body'] as String? ?? '',
+        sender: j['sender'] as String? ?? '',
+      );
+}
+
+class AppState extends ChangeNotifier {
+  CozyEngine? _engine;
+  StreamSubscription<EngineEvent>? _sub;
+
+  bool opening = true;
+  String? fatalError;
+
+  bool started = false;
+  int port = 0;
+  String deviceId = '';
+  String deviceName = '';
+  String platform = '';
+
+  List<Space> spaces = [];
+  List<Peer> peers = [];
+
+  /// 最近一次同步结果，界面上给个轻提示
+  String lastSync = '';
+
+  final Map<String, List<Message>> _messages = {};
+  bool keepAliveEnabled = true;
+
+  bool get ready => _engine != null && started;
+  String get shortId =>
+      deviceId.length >= 8 ? deviceId.substring(0, 8).toUpperCase() : deviceId;
+
+  Future<void> init() async {
+    try {
+      final dir = await AppPaths.dataDir();
+      final db = File('${dir.path}${Platform.pathSeparator}cozylink.db');
+
+      final engine = CozyEngine.open(dbPath: db.path, deviceName: _hostName());
+      _engine = engine;
+      _sub = engine.events.listen(_onEvent);
+
+      final id = await engine.call('identity.get') as Map<String, dynamic>;
+      deviceId = id['device_id'] as String;
+      deviceName = id['name'] as String? ?? '';
+      platform = id['platform'] as String? ?? '';
+
+      await _reloadSpaces();
+      await startEngine();
+    } on EngineError catch (e) {
+      fatalError = e.toString();
+    } catch (e) {
+      fatalError = '$e';
+    } finally {
+      opening = false;
+      notifyListeners();
+    }
+  }
+
+  /// 绑定端口并开始广播；端口由系统分配，避免和别的实例冲突
+  Future<void> startEngine() async {
+    final engine = _engine;
+    if (engine == null || started) return;
+    final r = await engine.call('engine.start', {'port': 0}) as Map<String, dynamic>;
+    started = r['started'] == true;
+    port = (r['port'] as int?) ?? 0;
+    await KeepAlive.multicast(true);
+    notifyListeners();
+  }
+
+  Future<void> stopEngine() async {
+    final engine = _engine;
+    if (engine == null) return;
+    await engine.call('engine.stop');
+    started = false;
+    port = 0;
+    await KeepAlive.multicast(false);
+    notifyListeners();
+  }
+
+  Future<void> _reloadSpaces() async {
+    final engine = _engine;
+    if (engine == null) return;
+    final list = await engine.call('space.list') as List;
+    spaces =
+        list.cast<Map<String, dynamic>>().map(Space.fromJson).toList(growable: false);
+    notifyListeners();
+  }
+
+  Future<Space> addSpace(String code, String name) async {
+    final engine = _engine;
+    if (engine == null) throw EngineError('not_ready', '引擎未就绪');
+    final r = await engine.call('space.add', {'code': code, 'name': name})
+        as Map<String, dynamic>;
+    final space = Space.fromJson(r);
+    await _reloadSpaces();
+    return space;
+  }
+
+  /// 已缓存的消息（界面同步读取；未加载时返回空表）
+  List<Message> cached(String spaceId) => _messages[spaceId] ?? const [];
+
+  Future<List<Message>> messages(String spaceId, {bool force = false}) async {
+    if (!force && _messages.containsKey(spaceId)) {
+      return _messages[spaceId]!;
+    }
+    final engine = _engine;
+    if (engine == null) return const [];
+    final r = await engine.call('message.list', {
+      'space': spaceId,
+      'limit': 200,
+    }) as List;
+    final list = r.cast<Map<String, dynamic>>();
+    final parsed = list.map(Message.fromJson).toList();
+    _messages[spaceId] = parsed;
+    return parsed;
+  }
+
+  Future<Message> send(String spaceId, String text) async {
+    final engine = _engine;
+    if (engine == null) throw EngineError('not_ready', '引擎未就绪');
+    final r = await engine.call('message.send', {
+      'space': spaceId,
+      'text': text,
+    }) as Map<String, dynamic>;
+    final m = Message.fromJson(r);
+    (_messages[spaceId] ??= []).add(m);
+    notifyListeners();
+    return m;
+  }
+
+  /// 立即同步：优先走 mDNS 发现的同码设备
+  Future<String> syncNow() async {
+    final engine = _engine;
+    if (engine == null) return '引擎未就绪';
+    try {
+      final r = await engine.call('sync.now') as Map<String, dynamic>;
+      final synced = r['synced'] ?? 0;
+      if (synced == 0) {
+        lastSync = '没发现同码设备';
+      } else {
+        lastSync = '已同步 $synced 台：拉取 ${r['pulled']}，推送 ${r['pushed']}';
+      }
+    } on EngineError catch (e) {
+      lastSync = '同步失败：${e.message}';
+    }
+    notifyListeners();
+    return lastSync;
+  }
+
+  void _onEvent(EngineEvent ev) {
+    switch (ev.kind) {
+      case 'peer.up':
+        _upsertPeer(Peer.fromJson(ev.data));
+      case 'peer.down':
+        peers = peers
+            .where((p) => p.deviceId != ev.data['device_id'])
+            .toList();
+        notifyListeners();
+      case 'message.new':
+        final sid = ev.data['space_id'] as String?;
+        if (sid == null) return;
+        final m = Message.fromJson(ev.data);
+        final list = _messages[sid];
+        if (list == null) return; // 没打开过的会话，等进页面再拉
+        if (list.any((x) => x.eventId == m.eventId)) return; // 幂等
+        list.add(m);
+        notifyListeners();
+      case 'sync.done':
+        lastSync = '同步完成：拉取 ${ev.data['pulled']}，推送 ${ev.data['pushed']}';
+        notifyListeners();
+      case 'session.error':
+        lastSync = '会话错误（${ev.data['stage']}）：${ev.data['message']}';
+        notifyListeners();
+    }
+  }
+
+  void _upsertPeer(Peer p) {
+    peers = [
+      ...peers.where((x) => x.deviceId != p.deviceId),
+      p,
+    ];
+    notifyListeners();
+  }
+
+  int peerCountFor(String spaceId) =>
+      peers.where((p) => p.shares(spaceId)).length;
+
+  /// 切到后台时决定要不要保活：只有"引擎在跑 + 用户没关"才起前台服务
+  Future<void> onBackground() async {
+    if (!started || !keepAliveEnabled) {
+      await KeepAlive.stop();
+      return;
+    }
+    await KeepAlive.start('小窝互联正在后台保持连接');
+  }
+
+  Future<void> onForeground() => KeepAlive.stop();
+
+  String _hostName() {
+    if (Platform.isAndroid) return '安卓设备';
+    if (Platform.isWindows) {
+      final name = Platform.environment['COMPUTERNAME'];
+      if (name != null && name.isNotEmpty) return name;
+    }
+    return '本机';
+  }
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    _engine?.dispose();
+    super.dispose();
+  }
+}
