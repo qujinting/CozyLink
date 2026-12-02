@@ -7,6 +7,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 import 'keepalive.dart';
 import 'native.dart';
@@ -308,6 +309,45 @@ class AppState extends ChangeNotifier {
 
   /// 正在下载的 blob（hex → 进度文案），供卡片显示"下载中"
   final Map<String, String> downloading = {};
+
+  static const MethodChannel _platform = MethodChannel('cozylink/keepalive');
+
+  /// 选一个文件并发出去。返回给界面显示的文案；用户取消时返回空串。
+  ///
+  /// 选择器由平台侧实现（系统 GetContent），不引第三方插件：
+  /// 带原生代码的插件会让 `flutter build windows` 要求开启开发者模式符号链接。
+  Future<String> sendFile(String spaceId) async {
+    final engine = _engine;
+    if (engine == null) return '引擎未就绪';
+
+    Map<String, dynamic>? picked;
+    try {
+      picked = await _platform.invokeMapMethod<String, dynamic>('pickFile');
+    } on MissingPluginException {
+      return '这个平台还不支持选择文件';
+    } on PlatformException catch (e) {
+      return '选择文件失败：${e.message ?? e.code}';
+    }
+    if (picked == null) return '';
+
+    final path = picked['path'] as String?;
+    if (path == null || path.isEmpty) return '拿不到文件路径';
+    final name = picked['name'] as String?;
+
+    try {
+      final r = await engine.call('message.sendMedia', {
+        'space': spaceId,
+        'path': path,
+        if (name != null && name.isNotEmpty) 'name': name,
+      }) as Map<String, dynamic>;
+      await messages(spaceId, force: true);
+      notifyListeners();
+      final shown = r['file_name'] as String? ?? '文件';
+      return '已发送 $shown（实体留在本机，对方按需回源）';
+    } on EngineError catch (e) {
+      return '发送失败：${e.message}';
+    }
+  }
 
   /// 手动同步过的对端也要记住地址，否则刚同步完就拉不了附件。
   /// mDNS 之后若发现同一台设备，会用带名字的那条覆盖。

@@ -3,12 +3,15 @@ package com.cozylink.cozylink
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import java.io.File
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -26,6 +29,66 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private var multicastLock: WifiManager.MulticastLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
+
+    /** 选文件是异步的：结果要等用户在系统 UI 里点完，所以先把 result 存下来 */
+    private var pendingPick: MethodChannel.Result? = null
+
+    private fun startPick(result: MethodChannel.Result) {
+        if (pendingPick != null) {
+            result.error("busy", "上一次选择还没结束", null)
+            return
+        }
+        pendingPick = result
+        // 用系统文件选择器：不引第三方插件，也不申请存储权限
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        @Suppress("DEPRECATION")
+        startActivityForResult(intent, PICK_REQUEST)
+    }
+
+    @Deprecated("FlutterActivity 仍走 onActivityResult，这里没有引入 androidx.activity 依赖")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == PICK_REQUEST) {
+            val reply = pendingPick
+            pendingPick = null
+            val uri = data?.data
+            if (reply == null) {
+                super.onActivityResult(requestCode, resultCode, data)
+                return
+            }
+            if (resultCode != RESULT_OK || uri == null) {
+                reply.success(null) // 用户取消
+                return
+            }
+            try {
+                val name = displayName(uri) ?: "file"
+                // 复制到缓存：content:// 的读权限只在本进程有效，
+                // 而引擎要按路径读它算哈希、登记为源
+                val out = File(cacheDir, "picked-${System.currentTimeMillis()}-$name")
+                contentResolver.openInputStream(uri).use { input ->
+                    requireNotNull(input) { "无法读取所选文件" }
+                    out.outputStream().use { input.copyTo(it) }
+                }
+                reply.success(
+                    mapOf(
+                        "path" to out.absolutePath,
+                        "name" to name,
+                        "size" to out.length(),
+                    )
+                )
+            } catch (e: Exception) {
+                reply.error("pick_failed", e.message ?: "读取失败", null)
+            }
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    private fun displayName(uri: Uri): String? =
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -54,6 +117,8 @@ class MainActivity : FlutterActivity() {
                         startKeepAlive(text)
                         result.success(true)
                     }
+
+                    "pickFile" -> startPick(result)
 
                     "stop" -> {
                         stopKeepAlive()
@@ -124,6 +189,7 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         private const val CHANNEL = "cozylink/keepalive"
+        private const val PICK_REQUEST = 4711
         private const val NOTIF_REQUEST = 4701
     }
 }

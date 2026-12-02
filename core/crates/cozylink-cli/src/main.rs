@@ -46,6 +46,18 @@ enum Cmd {
         code: String,
         path: PathBuf,
     },
+    /// 从指定对端按哈希拉一个附件（用来验证"手机→电脑"这半边）
+    FetchBlob {
+        db: PathBuf,
+        code: String,
+        /// 对端地址，如 127.0.0.1:47430（模拟器需先 adb forward）
+        addr: String,
+        /// 附件内容哈希（hex）
+        hash: String,
+        /// 另存到这个路径，不给就留在库目录的 blobs/ 下
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// 启动一端，等待对端连接并同步
     Serve {
         db: PathBuf,
@@ -177,6 +189,13 @@ async fn run(cli: Cli) -> Result<()> {
             watch,
         } => find_cmd(&db, &code, secs, say.as_deref(), live, watch).await?,
         Cmd::SendFile { db, code, path } => send_file(&db, &code, &path).await?,
+        Cmd::FetchBlob {
+            db,
+            code,
+            addr,
+            hash,
+            out,
+        } => fetch_blob_cmd(&db, &code, &addr, &hash, out.as_deref()).await?,
         Cmd::Demo { code, addr } => demo(&code, &addr).await?,
     }
     Ok(())
@@ -355,6 +374,72 @@ async fn send_file(db: &Path, code: &str, path: &Path) -> Result<()> {
     println!("大小 {:.1} MiB", size as f64 / 1024.0 / 1024.0);
     println!("hash {}", hex::encode(&hash));
     println!("（实体只留在本机，对端按需回源拉取）");
+    Ok(())
+}
+
+/// 从对端拉附件：附件专用会话（Hello.mode = BLOB），不做历史同步。
+async fn fetch_blob_cmd(
+    db: &Path,
+    code: &str,
+    addr: &str,
+    hash_hex: &str,
+    out: Option<&Path>,
+) -> Result<()> {
+    let mut store = Store::open(db)?;
+    let ident = load_identity(&mut store)?;
+    let home = load_home(&mut store)?;
+    let space = space::derive(code)?;
+    store.ensure_space(&space, "调试空间")?;
+
+    let hash = hex::decode(hash_hex.trim()).context("hash 应为 hex")?;
+
+    let tls = TlsIdentity::from_seed(&ident.seed())?;
+    let cfg = tls.client_config(PeerPin::InsecureAny)?;
+    let mut stream = transport::connect(addr, cfg)
+        .await
+        .with_context(|| format!("连接 {addr} 失败"))?;
+
+    let blobs_root = db
+        .parent()
+        .map(|d| d.join("blobs"))
+        .unwrap_or_else(|| PathBuf::from("blobs"));
+
+    let ctx = sync::Ctx {
+        store: &mut store,
+        spaces: vec![space.clone()],
+        device_id: ident.device_id().to_vec(),
+        home_id: home.to_vec(),
+        device_name: "cli".into(),
+        platform: 1,
+        blobs_root: Some(blobs_root.clone()),
+        wanted_blobs: Vec::new(),
+    };
+
+    let peer = sync::open_blob_session(&mut stream, &ctx).await?;
+    println!("对端 device_id {}", hex::encode(&peer.device_id));
+
+    let req = cozylink_core::proto::v1::BlobFetch {
+        blob_hash: hash,
+        role: cozylink_core::proto::v1::BlobRole::RoleOriginal as i32,
+        space_id: space.space_id.to_vec(),
+    };
+    let res = cozylink_core::transfer::fetch_blob(
+        &mut stream,
+        ctx.store,
+        &ctx.device_id,
+        &peer.device_id,
+        &blobs_root,
+        &req,
+    )
+    .await?;
+
+    println!("已拉取 {} 字节", res.bytes);
+    println!("落盘 {}", res.path.display());
+    if let Some(dest) = out {
+        std::fs::copy(&res.path, dest)
+            .with_context(|| format!("另存到 {} 失败", dest.display()))?;
+        println!("另存 {}", dest.display());
+    }
     Ok(())
 }
 

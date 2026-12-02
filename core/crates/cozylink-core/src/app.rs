@@ -192,6 +192,101 @@ impl Service {
         })
     }
 
+    /// 发一个文件：实体留在本机，事件里只带引用。
+    ///
+    /// 必须异步：要边读边算 BLAKE3，不能把整个文件读进内存。
+    pub async fn send_media(
+        &mut self,
+        space_id: &[u8],
+        path: &std::path::Path,
+        name: Option<&str>,
+        mime: Option<&str>,
+    ) -> Result<MessageView> {
+        let d = self
+            .space(space_id)
+            .ok_or_else(|| Error::Codec("空间不存在，先加入空间".into()))?
+            .clone();
+
+        let meta = std::fs::metadata(path)?;
+        if !meta.is_file() {
+            return Err(Error::Codec("只能发送普通文件".into()));
+        }
+        let size = meta.len();
+
+        let file_name = name
+            .map(|s| s.to_string())
+            .or_else(|| path.file_name().map(|s| s.to_string_lossy().to_string()))
+            .unwrap_or_else(|| "file".into());
+        let mime = mime.unwrap_or("application/octet-stream").to_string();
+
+        let hash = crate::transfer::hash_file(path).await?;
+        self.store
+            .upsert_blob(&hash, size, &mime, &file_name, "original", 0, 0, "")?;
+        self.store
+            .register_blob_source(&hash, &self.device_id(), path, true)?;
+
+        let seg = self.local_segment(&d)?;
+        let payload = crate::proto::v1::MsgPayload {
+            body: Some(crate::proto::v1::msg_payload::Body::Media(
+                crate::proto::v1::MsgMedia {
+                    blob_hash: hash.clone(),
+                    size,
+                    mime: mime.clone(),
+                    name: file_name.clone(),
+                    origin_device: self.device_id().to_vec(),
+                    kind: crate::proto::v1::BlobKind::BlobFile as i32,
+                    thumb_hash: vec![],
+                    blurhash: String::new(),
+                    width: 0,
+                    height: 0,
+                    reply_to: vec![],
+                },
+            )),
+        };
+
+        let lamport = self.store.max_lamport(&d.space_id)? + 1;
+        let ev = crate::event::build(
+            &d.space_key,
+            &self.identity.device,
+            crate::event::EventDraft {
+                space_id: &d.space_id,
+                segment_id: &seg,
+                home_id: &self.identity.home,
+                lamport,
+                ts_ms: now_ms(),
+                etype: crate::proto::v1::EventType::EventMessage,
+                payload,
+                parents: vec![],
+            },
+        )?;
+
+        self.store.insert_event(&ev)?;
+        self.store.insert_media_message(
+            &ev,
+            "file",
+            &hash,
+            &[],
+            size as i64,
+            &mime,
+            &file_name,
+            &self.device_id(),
+        )?;
+
+        Ok(MessageView {
+            event_id: ev.id.clone(),
+            ts_ms: ev.ts_ms,
+            kind: "file".into(),
+            body: String::new(),
+            sender: hex::encode(self.device_id()),
+            blob_hash: Some(hash),
+            blob_size: Some(size as i64),
+            file_name,
+            mime,
+            origin_device: Some(self.device_id().to_vec()),
+            local_path: Some(path.display().to_string()),
+        })
+    }
+
     /// 本机是否已持有该实体（任意登记设备名下）
     pub fn local_path_any(&self, hash: &[u8]) -> Result<Option<std::path::PathBuf>> {
         self.store.local_path_any(hash)

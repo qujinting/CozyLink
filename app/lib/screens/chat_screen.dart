@@ -66,6 +66,20 @@ class _ChatScreenState extends State<ChatScreen> {
     });
   }
 
+  /// 选文件 → 发出去。文件实体留在本机，对端按需回源。
+  Future<void> _pickAndSend() async {
+    if (_sending) return;
+    setState(() => _sending = true);
+    try {
+      final msg = await widget.state.sendFile(widget.space.id);
+      if (!mounted || msg.isEmpty) return; // 空串 = 用户取消
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(msg)));
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
   Future<void> _send() async {
     final text = _input.text.trim();
     if (text.isEmpty || _sending) return;
@@ -147,6 +161,11 @@ class _ChatScreenState extends State<ChatScreen> {
               padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
               child: Row(
                 children: [
+                  IconButton(
+                    tooltip: '发送文件',
+                    onPressed: _sending ? null : _pickAndSend,
+                    icon: const Icon(Icons.attach_file),
+                  ),
                   Expanded(
                     child: TextField(
                       controller: _input,

@@ -46,7 +46,9 @@ Flutter 3.50 UI（dart:ffi，无 codegen）｜ Rust 1.100 核心（cdylib + 手�
   `peer.sync` 直连同步，`sync.now` 遍历 mDNS 对端；入站实时事件转 `message.new`
 - CLI：`gen / space / init / selftest / serve / sync / discover / find / demo`
 - `app/` Flutter 壳：首页（本机身份 + 空间列表 + 输码进群 + 手填地址）、会话页（消息流 + 发送 + 手动同步 + 附件卡片）
-- CLI 新增 `send-file <db> <code> <path>`：桌面端发文件，兼作附件链路测试
+- CLI 新增 `send-file <db> <code> <path>` 与 `fetch-blob <db> <code> <addr> <hash>`：
+  桌面端发文件 / 按哈希回源拉取，也是附件链路的测试工具
+- 手机端可发文件：`message.sendMedia` + 系统文件选择器（MethodChannel `pickFile`）
 - 手动同步会记住对端地址（`_rememberPeer`），同步完立刻能下载附件
 - `app/lib/native.dart` dart:ffi 绑定：请求返回 Future、事件走 Stream；`tool/ffi_smoke.dart` 无窗口跑通全链路
 - Android 侧：`MainActivity`（MulticastLock / 应用目录 / 保活开关）+ `KeepAliveService`（前台服务 + partial WakeLock）
@@ -55,8 +57,8 @@ Flutter 3.50 UI（dart:ffi，无 codegen）｜ Rust 1.100 核心（cdylib + 手�
   输码进群（Argon2id）、发消息与时间线渲染、切后台起前台服务 + `PARTIAL_WAKE_LOCK`、回前台自动释放
 
 **未做**
-- 附件：`blob.fetch{addr,hash,device_id?}`（`SessionMode::Blob` 专用连接）；UI 有文件卡片与下载按钮，
-  显示 已下载 / 下载中 / 仅存于源设备 三种状态；`transfer.list` 仍未实现
+- 附件：收发双向可用。`blob.fetch{addr,hash,device_id?}`（`SessionMode::Blob` 专用连接）；
+  卡片显示 已下载 / 下载中 / 仅存于源设备；`transfer.list` 仍未实现
 - 主动长连接（`peer.sync` 是一次性的；实时推送只发生在对端连入时）
 - 实时阶段传附件（现在实时阶段只跑事件帧，附件要另起会话）
 - 真机 mDNS 联调（模拟器在 NAT 后测不了；已用「手填地址」跑通跨平台同步作为替代验证）
@@ -123,9 +125,15 @@ adb install -r app/build/app/outputs/flutter-apk/app-debug.apk
 16. **wrapper 只认 zip，不认解压后的目录**。想离线构建：把 zip 放进
     `~/.gradle/wrapper/dists/<dist>/<url的MD5-base36>/`，gradlew 会直接解压不再下载。
 17. **debug APK 166 MB 是正常的**（debug 引擎 + Vulkan 校验层 + 三 ABI）。`-all` 与 `-bin` 的 Gradle 差 100 MB，用 `-bin`。
-18. **业务拒绝不能复用 `Error::Codec`**。`Codec` 的 Display 前缀是"数据格式错误"，直接透给用户会变成
+18. **`file_picker` 这类带原生代码的插件会让 `flutter build windows` 要求开发者模式（符号链接）**。
+    改成 MethodChannel + 系统 `ACTION_OPEN_DOCUMENT`，零插件。
+19. **`registerForActivityResult` 需要 androidx.activity 依赖**；FlutterActivity 没带。
+    用 `startActivityForResult` + `onActivityResult` 即可，别为此加依赖。
+20. **Git Bash 会把 `adb shell` 的参数当本地路径改写**（`/sdcard/...` 变成 `D:/.../sdcard/...`）。
+    现象是 `adb push` 报成功但设备上没文件。加 `MSYS_NO_PATHCONV=1`。
+21. **业务拒绝不能复用 `Error::Codec`**。`Codec` 的 Display 前缀是"数据格式错误"，直接透给用户会变成
     "下载失败：数据格式错误：源文件已不存在："。已加 `Error::Rejected`（Display 就是原话）。
-19. **安卓上没有 Rust 日志**。Rust 的 `eprintln!` 不会进 logcat（未接 `android_logger`），排查引擎问题要靠
+22. **安卓上没有 Rust 日志**。Rust 的 `eprintln!` 不会进 logcat（未接 `android_logger`），排查引擎问题要靠
     返回值/事件；接日志是待办。
 
 ## 7. 协议速查（改协议前必看）
@@ -161,6 +169,7 @@ adb install -r app/build/app/outputs/flutter-apk/app-debug.apk
 - 2026-11-29 邀请码模型定稿（v0.5）；产出 `protos/cozylink.proto`、`core/migrations/0001_init.sql`
 - 2026-12-02 M0 协议层跑通：framing / TLS pin / 段摘要同步 / CLI 七命令，25 tests
 - 2026-12-02 新建本文件，确立"改完即更新"规则
+- 2026-12-02 附件双向：手机选文件发送 + 电脑 fetch-blob 回拉，8 MiB 两个方向 sha256 一致
 - 2026-12-02 附件端到端：CLI 发 8MB → 安卓卡片 → 下载 → 字节与 sha256 一致；错误分支文案修正
 - 2026-12-02 附件回源接进引擎：`SessionMode.Blob` 专用连接 + `blob.fetch`，47 tests
 - 2026-12-02 跨平台同步跑通：安卓手填地址 → 宿主机 CLI，双向各 1 条，段分隔正常

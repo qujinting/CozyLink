@@ -598,6 +598,39 @@ async fn call(state: &mut State, method: &str, p: &Value) -> ApiResult {
             }))
         }
 
+        // 发文件：读文件算 BLAKE3 可能久一点，但只算一次哈希，不做传输
+        "message.sendMedia" => {
+            let sid = space_param(p)?;
+            let path = str_param(p, "path")?.to_string();
+            let name = p.get("name").and_then(Value::as_str);
+            let mime = p.get("mime").and_then(Value::as_str);
+            let m = state
+                .svc
+                .send_media(&sid, std::path::Path::new(&path), name, mime)
+                .await
+                .map_err(|e| ApiError::new("send_failed", format!("{e}")))?;
+
+            let mut pushed = 0;
+            if let Ok(Some(ev)) = state.svc.event(&m.event_id) {
+                for h in state.live.borrow().values() {
+                    if h.push(ev.clone()) {
+                        pushed += 1;
+                    }
+                }
+            }
+            Ok(json!({
+                "event_id": hex::encode(&m.event_id),
+                "ts_ms": m.ts_ms,
+                "kind": m.kind,
+                "file_name": m.file_name,
+                "blob_size": m.blob_size,
+                "blob_hash": m.blob_hash.as_ref().map(hex::encode),
+                "local_path": m.local_path,
+                "space_id": hex::encode(sid),
+                "pushed_to": pushed,
+            }))
+        }
+
         "message.list" => {
             let sid = space_param(p)?;
             let limit = p.get("limit").and_then(Value::as_u64).unwrap_or(50) as usize;
