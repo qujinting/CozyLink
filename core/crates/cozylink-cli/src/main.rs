@@ -7,6 +7,7 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use cozylink_core::crypto::DeviceIdentity;
+use cozylink_core::discovery::{Announce, Discovery, Peer};
 use cozylink_core::event::{build, EventDraft};
 use cozylink_core::proto::v1::EventType;
 use cozylink_core::space::{self, DerivedSpace};
@@ -48,6 +49,32 @@ enum Cmd {
         #[arg(long)]
         expect: Option<String>,
         /// 启动时先往自己的段里写一条消息，用于观察双向同步
+        #[arg(long)]
+        say: Option<String>,
+        /// 不广播 mDNS（只靠 --addr 手连）
+        #[arg(long)]
+        no_mdns: bool,
+        /// 只信任这个 device_id（16 hex）；与 --expect 二选一
+        #[arg(long)]
+        expect_device: Option<String>,
+    },
+    /// 广播自己的空间并列出 mDNS 上发现的同码设备
+    Discover {
+        code: String,
+        /// 浏览多久（秒）
+        #[arg(long, default_value_t = 5)]
+        secs: u64,
+        /// 本机身份库；不给则临时生成（不会广播，只浏览）
+        #[arg(long)]
+        db: Option<PathBuf>,
+    },
+    /// 自动发现同码设备并连过去同步（不用手填 IP）
+    Find {
+        db: PathBuf,
+        code: String,
+        /// 最多等多久（秒）
+        #[arg(long, default_value_t = 8)]
+        secs: u64,
         #[arg(long)]
         say: Option<String>,
     },
@@ -101,7 +128,20 @@ async fn run(cli: Cli) -> Result<()> {
             addr,
             expect,
             say,
-        } => serve(&db, &code, &addr, expect.as_deref(), say.as_deref()).await?,
+            no_mdns,
+            expect_device,
+        } => {
+            serve(
+                &db,
+                &code,
+                &addr,
+                expect.as_deref(),
+                expect_device.as_deref(),
+                say.as_deref(),
+                !no_mdns,
+            )
+            .await?
+        }
         Cmd::Sync {
             db,
             code,
@@ -109,6 +149,13 @@ async fn run(cli: Cli) -> Result<()> {
             expect,
             say,
         } => sync_cmd(&db, &code, &addr, expect.as_deref(), say.as_deref()).await?,
+        Cmd::Discover { code, secs, db } => discover_cmd(&code, secs, db.as_deref()).await?,
+        Cmd::Find {
+            db,
+            code,
+            secs,
+            say,
+        } => find_cmd(&db, &code, secs, say.as_deref()).await?,
         Cmd::Demo { code, addr } => demo(&code, &addr).await?,
     }
     Ok(())
@@ -147,10 +194,17 @@ fn load_home(store: &mut Store) -> Result<[u8; 8]> {
     Ok(home)
 }
 
-fn parse_pin(expect: Option<&str>) -> Result<PeerPin> {
+fn parse_pin(expect: Option<&str>, expect_device: Option<&str>) -> Result<PeerPin> {
+    if let Some(hex_id) = expect_device {
+        let bytes = hex::decode(hex_id).context("device_id 应为 hex")?;
+        let id: [u8; 8] = bytes
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("device_id 需 8 字节（16 hex）"))?;
+        return Ok(PeerPin::DeviceId(id));
+    }
     match expect {
         None => {
-            eprintln!("⚠  未指定 --expect，将接受任意对端证书（仅限本机调试，勿用于真实数据）");
+            eprintln!("⚠  未指定 --expect / --expect-device，将接受任意对端证书（仅限本机调试，勿用于真实数据）");
             Ok(PeerPin::InsecureAny)
         }
         Some(h) => {
@@ -165,6 +219,25 @@ fn parse_pin(expect: Option<&str>) -> Result<PeerPin> {
                 .map_err(|_| anyhow::anyhow!("指纹需 32 字节"))?;
             Ok(PeerPin::Fingerprint(fp))
         }
+    }
+}
+
+/// 广播/展示用的本机名
+fn device_label() -> String {
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "CozyLink".to_string())
+}
+
+fn platform_tag() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "win"
+    } else if cfg!(target_os = "android") {
+        "android"
+    } else if cfg!(target_os = "macos") {
+        "mac"
+    } else {
+        "linux"
     }
 }
 
@@ -337,7 +410,9 @@ async fn serve(
     code: &str,
     addr: &str,
     expect: Option<&str>,
+    expect_device: Option<&str>,
     say_text: Option<&str>,
+    mdns: bool,
 ) -> Result<()> {
     let mut store = Store::open(db)?;
     let ident = load_identity(&mut store)?;
@@ -357,18 +432,47 @@ async fn serve(
         println!("已写入本端消息：{t}");
     }
 
-    let cfg = tls.server_config(parse_pin(expect)?)?;
+    let cfg = tls.server_config(parse_pin(expect, expect_device)?)?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    println!("监听 {addr}，等待对端…");
+    let port = listener.local_addr()?.port();
+    println!("监听 {}:{}", listener.local_addr()?.ip(), port);
 
-    let mut stream = transport::accept(&listener, cfg).await?;
-    println!("TLS 握手完成，开始同步");
+    // 广播要在真正绑定端口之后，否则对端会拿到错的端口
+    let _disc = if mdns {
+        let d = Discovery::start(Announce {
+            device_id: ident.device_id(),
+            name: device_label(),
+            platform: platform_tag().to_string(),
+            port,
+            spaces: vec![space.space_id],
+        })?;
+        println!(
+            "已广播 {}，对端可用 find 自动发现",
+            cozylink_core::MDNS_SERVICE
+        );
+        Some(d)
+    } else {
+        println!("未广播 mDNS（--no-mdns）");
+        None
+    };
 
-    let mut ctx = make_ctx(&mut store, &space, &ident, home, "server", 1);
-    let out = sync::serve(&mut stream, &mut ctx).await?;
-    report(&out);
-    print_timeline(&store, &space);
-    Ok(())
+    loop {
+        println!("等待对端…（Ctrl-C 结束）");
+        let mut stream = transport::accept(&listener, cfg.clone()).await?;
+        println!("TLS 握手完成，开始同步");
+
+        let mut ctx = make_ctx(&mut store, &space, &ident, home, "server", 1);
+        match sync::serve(&mut stream, &mut ctx).await {
+            Ok(out) => {
+                report(&out);
+                print_timeline(&store, &space);
+            }
+            Err(e) => {
+                // 单次会话失败不该让监听退出
+                eprintln!("本次会话失败：{e}");
+            }
+        }
+    }
 }
 
 async fn sync_cmd(
@@ -396,7 +500,7 @@ async fn sync_cmd(
         println!("已写入本端消息：{t}");
     }
 
-    let cfg = tls.client_config(parse_pin(expect)?)?;
+    let cfg = tls.client_config(parse_pin(expect, None)?)?;
     let mut stream = transport::connect(addr, cfg).await?;
     println!("TLS 握手完成，开始同步");
 
@@ -404,6 +508,92 @@ async fn sync_cmd(
     let out = sync::drive(&mut stream, &mut ctx).await?;
     report(&out);
     print_timeline(&store, &space);
+    Ok(())
+}
+
+/// 只浏览，不广播：确认 mDNS 到底能不能看见人
+async fn discover_cmd(code: &str, secs: u64, db: Option<&Path>) -> Result<()> {
+    let space = space::derive(code)?;
+    let local = match db {
+        Some(p) => {
+            let mut s = Store::open(p)?;
+            load_identity(&mut s)?.device_id()
+        }
+        None => DeviceIdentity::generate().device_id(),
+    };
+
+    let mut disc = Discovery::browse_only(local)?;
+    println!(
+        "浏览 {}（{}s），本码 space_id {}",
+        cozylink_core::MDNS_SERVICE,
+        secs,
+        space.space_id_hex()
+    );
+    let peers = disc.collect(std::time::Duration::from_secs(secs)).await;
+    disc.shutdown();
+
+    if peers.is_empty() {
+        println!("没有发现任何 CozyLink 设备。");
+        println!("排查顺序：是否同一网段 → 路由器是否隔离 AP → Windows 防火墙是否放行 → 对方是否已打开应用");
+        return Ok(());
+    }
+
+    println!();
+    println!(
+        "{:<17} {:<24} {:<8} {:<10} {}",
+        "device_id", "地址", "平台", "名称", "同码"
+    );
+    for p in peers {
+        println!(
+            "{:<17} {:<24} {:<8} {:<10} {}",
+            p.id_hex(),
+            p.addr_str(),
+            p.platform,
+            p.name,
+            if p.has_space(&space.space_id) {
+                "是"
+            } else {
+                "否"
+            }
+        );
+    }
+    Ok(())
+}
+
+/// 发现 → 连过去 → 同步。替代 `sync --addr`，不用手填 IP。
+async fn find_cmd(db: &Path, code: &str, secs: u64, say_text: Option<&str>) -> Result<()> {
+    let mut store = Store::open(db)?;
+    let ident = load_identity(&mut store)?;
+    let home = load_home(&mut store)?;
+    let space = space::derive(code)?;
+    store.ensure_space(&space, "调试空间")?;
+
+    if let Some(t) = say_text {
+        say(&mut store, &space, &ident, home, t)?;
+        println!("已写入本端消息：{t}");
+    }
+
+    let mut disc = Discovery::browse_only(ident.device_id())?;
+    println!("搜索持有该空间的对端，最多 {secs}s…");
+    let peer: Peer = disc
+        .wait_for_peer(&space.space_id, std::time::Duration::from_secs(secs))
+        .await
+        .with_context(|| {
+            format!("{secs} 秒内没找到同码设备：确认双方在同一局域网、对方已运行 serve")
+        })?;
+    println!("发现 {}（{}）{}", peer.name, peer.id_hex(), peer.addr_str());
+
+    // 按广播里的 device_id pin 证书：广播可能被伪造，证书伪造不了
+    let tls = TlsIdentity::from_seed(&ident.seed())?;
+    let cfg = tls.client_config(PeerPin::DeviceId(peer.device_id))?;
+    let mut stream = transport::connect(&peer.addr_str(), cfg).await?;
+    println!("TLS 握手完成（已按 device_id 校验），开始同步");
+
+    let mut ctx = make_ctx(&mut store, &space, &ident, home, "client", 2);
+    let out = sync::drive(&mut stream, &mut ctx).await?;
+    report(&out);
+    print_timeline(&store, &space);
+    disc.shutdown();
     Ok(())
 }
 

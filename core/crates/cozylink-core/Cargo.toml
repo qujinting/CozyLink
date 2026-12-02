@@ -24,6 +24,7 @@ rustls = { workspace = true }
 tokio-rustls = { workspace = true }
 rcgen = { workspace = true }
 x509-parser = { workspace = true }
+mdns-sd = { workspace = true }
 
 [build-dependencies]
 prost-build = "0.13"

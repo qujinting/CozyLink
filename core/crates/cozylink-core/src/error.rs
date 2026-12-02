@@ -28,4 +28,7 @@ pub enum Error {
 
     #[error("io 错误：{0}")]
     Io(#[from] std::io::Error),
+
+    #[error("发现服务错误：{0}")]
+    Discovery(String),
 }

@@ -30,6 +30,11 @@ pub fn fingerprint_of(cert_der: &[u8]) -> CertFingerprint {
 pub enum PeerPin {
     /// 只接受这个指纹（生产路径）
     Fingerprint(CertFingerprint),
+    /// 接受"证书里那把公钥推导出的 device_id 等于它"的证书。
+    ///
+    /// 这是 mDNS 自动发现用的判据：广播里能拿到对端 device_id，但拿不到指纹。
+    /// 安全性等价——没有私钥就伪造不出同 device_id 的证书；差别只是多一次 DER 解析。
+    DeviceId([u8; 8]),
     /// 接受任何证书，仅用于本机回环调试，会在日志里大声警告
     InsecureAny,
 }
@@ -48,8 +53,29 @@ impl PeerPin {
                     ))
                 }
             }
+            PeerPin::DeviceId(expect) => {
+                let spki = extract_spki(cert_der).ok_or(rustls::Error::InvalidCertificate(
+                    rustls::CertificateError::BadEncoding,
+                ))?;
+                let id = device_id_of_pubkey(&spki);
+                if &id == expect {
+                    Ok(())
+                } else {
+                    Err(rustls::Error::InvalidCertificate(
+                        rustls::CertificateError::ApplicationVerificationFailure,
+                    ))
+                }
+            }
         }
     }
+}
+
+/// device_id = BLAKE3(公钥)[0..8]，与 [`crate::crypto::DeviceIdentity::device_id`] 同一规则
+pub fn device_id_of_pubkey(pubkey: &[u8; 32]) -> [u8; 8] {
+    let h = blake3::hash(pubkey);
+    let mut id = [0u8; 8];
+    id.copy_from_slice(&h.as_bytes()[..8]);
+    id
 }
 
 /// 设备在传输层用的身份：自签证书 + 对应私钥
@@ -87,8 +113,9 @@ impl TlsIdentity {
 
         // device_id 与证书同源：都来自这把 Ed25519 公钥
         let pubkey = key_pair.public_key_raw().to_vec();
-        let mut device_id = [0u8; 8];
-        device_id.copy_from_slice(&blake3::hash(&pubkey).as_bytes()[..8]);
+        let mut pk = [0u8; 32];
+        pk.copy_from_slice(&pubkey);
+        let device_id = device_id_of_pubkey(&pk);
 
         Ok(Self {
             device_id,
@@ -363,6 +390,23 @@ mod tests {
         let a = TlsIdentity::from_seed(&id.seed()).unwrap();
         let b = TlsIdentity::from_seed(&id.seed()).unwrap();
         assert_eq!(a.fingerprint(), b.fingerprint());
+    }
+
+    #[test]
+    fn device_id_pin_accepts_only_the_right_one() {
+        let a = TlsIdentity::generate().unwrap();
+        let b = TlsIdentity::generate().unwrap();
+
+        assert!(PeerPin::DeviceId(b.device_id)
+            .check(b.cert_der.as_ref())
+            .is_ok());
+        assert!(
+            PeerPin::DeviceId(b.device_id)
+                .check(a.cert_der.as_ref())
+                .is_err(),
+            "别的设备的证书必须被拒"
+        );
+        assert_eq!(b.device_id.len(), 8);
     }
 
     #[tokio::test]

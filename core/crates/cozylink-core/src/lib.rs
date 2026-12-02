@@ -9,6 +9,7 @@
 //!   - [`proto`]  protobuf 生成代码
 
 pub mod crypto;
+pub mod discovery;
 pub mod error;
 pub mod event;
 pub mod framing;
