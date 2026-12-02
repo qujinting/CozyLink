@@ -85,7 +85,13 @@ mod tests {
         assert_eq!(r["error"]["code"], "invalid_code");
         assert!(!r["error"]["message"].as_str().unwrap().is_empty());
 
+        // sync.now 已实现：没发现任何对端时如实返回 no_peer
         engine.request(r#"{"method":"sync.now","params":{}}"#.into());
+        let r = rx.blocking_recv().unwrap();
+        assert_eq!(r["ok"], true);
+        assert_eq!(r["result"]["reason"], "no_peer");
+
+        engine.request(r#"{"method":"blob.fetch","params":{}}"#.into());
         let r = rx.blocking_recv().unwrap();
         assert_eq!(r["error"]["code"], "not_implemented");
 
@@ -94,6 +100,91 @@ mod tests {
         assert_eq!(r["error"]["code"], "bad_request");
 
         engine.close();
+    }
+
+    // ---------- 两台引擎真实互通 ----------
+
+    /// 发请求并等到对应 id 的应答（事件会被跳过）
+    fn call(
+        engine: &Engine,
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+        req: serde_json::Value,
+    ) -> serde_json::Value {
+        let id = engine.request(req.to_string());
+        assert!(id > 0, "请求未被受理：{req}");
+        loop {
+            let v = rx.blocking_recv().expect("引擎线程已退出");
+            if v["type"] == "reply" && v["id"] == id {
+                return v;
+            }
+        }
+    }
+
+    #[test]
+    fn two_engines_sync_over_loopback() {
+        let (txa, mut rxa) = tokio::sync::mpsc::unbounded_channel();
+        let (txb, mut rxb) = tokio::sync::mpsc::unbounded_channel();
+        let a = Engine::open_with_sink_for_test(&serde_json::json!({ "db": tmp_db("net-a") }), txa)
+            .unwrap();
+        let b = Engine::open_with_sink_for_test(&serde_json::json!({ "db": tmp_db("net-b") }), txb)
+            .unwrap();
+
+        // A：加入空间 → 发一条 → 起监听（端口交给系统分配）
+        let space = call(
+            &a,
+            &mut rxa,
+            serde_json::json!({"method":"space.add","params":{"code":"K7M9-XD4B","name":"家"}}),
+        );
+        let sid = space["result"]["space_id"].as_str().unwrap().to_string();
+        assert_eq!(
+            call(
+                &a,
+                &mut rxa,
+                serde_json::json!({"method":"message.send","params":{"space":sid,"text":"来自A"}})
+            )["ok"],
+            true
+        );
+        let started = call(
+            &a,
+            &mut rxa,
+            serde_json::json!({"method":"engine.start","params":{"port":0}}),
+        );
+        let port = started["result"]["port"].as_u64().unwrap();
+        assert!(port > 0);
+
+        // B：同一邀请码 → 直连 A 同步
+        call(
+            &b,
+            &mut rxb,
+            serde_json::json!({"method":"space.add","params":{"code":"K7M9-XD4B"}}),
+        );
+        let sync = call(
+            &b,
+            &mut rxb,
+            serde_json::json!({"method":"peer.sync","params":{"addr":format!("127.0.0.1:{port}")}}),
+        );
+        assert_eq!(sync["ok"], true, "同步失败：{sync}");
+        assert_eq!(sync["result"]["pulled"], 1, "{sync}");
+
+        // B 本地时间线应出现 A 的消息
+        let list = call(
+            &b,
+            &mut rxb,
+            serde_json::json!({"method":"message.list","params":{"space":sid,"limit":10}}),
+        );
+        assert_eq!(list["result"][0]["body"], "来自A", "{list}");
+
+        // A 侧会话应已结束（一次性同步）
+        let status = call(
+            &a,
+            &mut rxa,
+            serde_json::json!({"method":"engine.status","params":{}}),
+        );
+        assert_eq!(status["result"]["started"], true);
+        assert_eq!(status["result"]["port"], port);
+
+        a.close();
+        b.close();
     }
 
     // ---------- 真实 C ABI 冒烟：模拟 Dart 那边的调用方式 ----------

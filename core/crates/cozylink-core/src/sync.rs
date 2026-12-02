@@ -113,15 +113,18 @@ pub(crate) fn apply_event(store: &mut Store, space: &DerivedSpace, ev: pb::Event
         store.ensure_segment(&ev.segment_id, &space.space_id, &ev.id, ev.ts_ms)?;
     }
 
-    let payload = open_payload(&space.space_key, &ev).ok();
+    // 只有持有 space_key 的人能造出可解密的事件。解不开就拒收：
+    // 否则同一局域网里知道 space_id（mDNS 里就有）的任何设备都能往你的日志塞垃圾。
+    let payload = open_payload(&space.space_key, &ev)
+        .map_err(|_| Error::Codec("事件无法解密：不是该空间成员，或数据被篡改".into()))?;
 
     let inserted = store.insert_event(&ev)?;
     if !inserted {
         return Ok(false);
     }
 
-    if let Some(p) = payload {
-        match p.body {
+    {
+        match payload.body {
             Some(pb::msg_payload::Body::Text(t)) => {
                 store.insert_message(&ev, "text", Some(&t.body))?;
             }
@@ -595,6 +598,45 @@ mod tests {
             let tl = b.timeline(&space.space_id).unwrap();
             assert_eq!(tl.len(), 1, "第 {} 轮不应产生重复消息", round + 1);
         }
+    }
+
+    /// 只知道 space_id（mDNS 里就有）但没有码的设备，造不出能解密的事件。
+    /// 这类事件必须拒收，否则同网段任何人都能往你的日志里塞垃圾。
+    #[test]
+    fn rejects_event_it_cannot_decrypt() {
+        let space = derive("K7M9-XD4B").unwrap();
+        let other = derive("ZZZZ-ZZZZ").unwrap();
+        let mut store = Store::open_memory().unwrap();
+        store.ensure_space(&space, "家").unwrap();
+        store
+            .ensure_segment(b"seg", &space.space_id, b"g", 1)
+            .unwrap();
+
+        let ident = DeviceIdentity::generate();
+        // 用别的空间的密钥加密，却声称属于当前空间
+        let ev = build(
+            &other.space_key,
+            &ident,
+            EventDraft {
+                space_id: &space.space_id,
+                segment_id: b"seg",
+                home_id: &[0u8; 8],
+                lamport: 1,
+                ts_ms: 1,
+                etype: EventType::EventMessage,
+                payload: text_payload("偷偷塞的", None),
+                parents: vec![],
+            },
+        )
+        .unwrap();
+
+        let err = apply_event(&mut store, &space, ev).unwrap_err();
+        assert!(format!("{err}").contains("无法解密"), "{err}");
+        assert_eq!(
+            store.timeline(&space.space_id).unwrap().len(),
+            0,
+            "拒收的事件不能落库"
+        );
     }
 
     #[tokio::test]

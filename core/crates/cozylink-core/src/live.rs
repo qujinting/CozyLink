@@ -106,11 +106,14 @@ enum InEvent {
 }
 
 /// 进入实时阶段。调用前应已完成一次 [`crate::sync::drive_session`] / [`crate::sync::serve_session`]。
+///
+/// `notify` 收到的是**刚落库的对端事件**，供 UI 直接展示；不需要就传 `None`。
 pub async fn run<S>(
     stream: S,
     ctx: &mut Ctx<'_>,
     commands: mpsc::UnboundedReceiver<LiveCommand>,
     opts: LiveOptions,
+    notify: Option<mpsc::UnboundedSender<pb::Event>>,
 ) -> Result<(LiveStats, EndReason)>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -192,7 +195,7 @@ where
             incoming = in_rx.recv() => match incoming {
                 Some(InEvent::Frame(f)) => {
                     last_rx = tokio::time::Instant::now();
-                    match handle(ctx, f, &out_tx).await {
+                    match handle(ctx, f, &out_tx, notify.as_ref()).await {
                         Ok(Outcome::Applied) => stats.pulled += 1,
                         Ok(Outcome::Pong | Outcome::Ignore) => {}
                         Err(e) => {
@@ -246,7 +249,12 @@ enum Outcome {
     Ignore,
 }
 
-async fn handle(ctx: &mut Ctx<'_>, f: pb::Frame, out: &mpsc::Sender<pb::Frame>) -> Result<Outcome> {
+async fn handle(
+    ctx: &mut Ctx<'_>,
+    f: pb::Frame,
+    out: &mpsc::Sender<pb::Frame>,
+    notify: Option<&mpsc::UnboundedSender<pb::Event>>,
+) -> Result<Outcome> {
     match f.body {
         Some(Body::Events(batch)) => {
             let Some(space) = ctx
@@ -260,8 +268,12 @@ async fn handle(ctx: &mut Ctx<'_>, f: pb::Frame, out: &mpsc::Sender<pb::Frame>) 
             };
             let mut applied = false;
             for ev in batch.events {
+                let clone = ev.clone();
                 if apply_event(ctx.store, &space, ev)? {
                     applied = true;
+                    if let Some(tx) = notify {
+                        let _ = tx.send(clone);
+                    }
                 }
             }
             Ok(if applied {
@@ -427,14 +439,14 @@ mod tests {
             let mut ctx = ctx_args(&mut store_a, &space, &id_a, [1u8; 8], "A");
             let mut s = srv;
             let synced = sync::serve_session(&mut s, &mut ctx).await.unwrap();
-            let (stats, reason) = live::run(s, &mut ctx, rx_a, fast()).await.unwrap();
+            let (stats, reason) = live::run(s, &mut ctx, rx_a, fast(), None).await.unwrap();
             (synced, stats, reason)
         };
         let b_fut = async {
             let mut ctx = ctx_args(&mut store_b, &space, &id_b, [2u8; 8], "B");
             let mut c = cli;
             let synced = sync::drive_session(&mut c, &mut ctx).await.unwrap();
-            let (stats, reason) = live::run(c, &mut ctx, rx_b, fast()).await.unwrap();
+            let (stats, reason) = live::run(c, &mut ctx, rx_b, fast(), None).await.unwrap();
             (synced, stats, reason)
         };
 
@@ -478,7 +490,7 @@ mod tests {
             "A",
         );
 
-        let running = live::run(mine, &mut ctx, rx, opts);
+        let running = live::run(mine, &mut ctx, rx, opts, None);
         let keep_open = async {
             // 只读不写：模拟对端卡死
             use tokio::io::AsyncReadExt;

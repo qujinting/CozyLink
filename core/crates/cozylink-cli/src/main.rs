@@ -490,7 +490,7 @@ async fn serve(
 
             let (handle, rx) = LiveHandle::channel();
             println!("进入实时阶段（Ctrl-C 结束）");
-            match live::run(stream, &mut ctx, rx, LiveOptions::default()).await {
+            match live::run(stream, &mut ctx, rx, LiveOptions::default(), None).await {
                 Ok((stats, reason)) => println!("{}（{}）", stats.summary(), reason_cn(reason)),
                 Err(e) => eprintln!("实时阶段结束：{e}"),
             }
@@ -664,7 +664,7 @@ async fn find_cmd(
             }
         );
 
-        let running = live::run(stream, &mut ctx, rx, LiveOptions::default());
+        let running = live::run(stream, &mut ctx, rx, LiveOptions::default(), None);
         tokio::pin!(running);
         let idle = tokio::time::sleep(std::time::Duration::from_secs(watch));
         tokio::pin!(idle);

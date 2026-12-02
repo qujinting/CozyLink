@@ -103,6 +103,8 @@ impl Store {
     fn prepare(conn: Connection) -> Result<Self> {
         conn.pragma_update(None, "journal_mode", "WAL").ok();
         conn.pragma_update(None, "synchronous", "NORMAL").ok();
+        // 同一进程会有多个连接（UI 一个、每个网络会话一个），写冲突靠它排队而不是报 BUSY
+        conn.busy_timeout(std::time::Duration::from_secs(5)).ok();
         conn.execute_batch(MIGRATION)?;
         Ok(Self { conn })
     }
@@ -116,7 +118,6 @@ impl Store {
         Ok(n)
     }
 
-    /// 写入（或补齐）一个空间
     /// 本地已加入的空间。`code_norm` 存的是归一化码，用于重建 `space_key`。
     pub fn list_spaces(&self) -> Result<Vec<SpaceRow>> {
         let mut stmt = self
@@ -135,6 +136,7 @@ impl Store {
         Ok(rows)
     }
 
+    /// 写入（或补齐）一个空间
     pub fn ensure_space(&self, d: &DerivedSpace, name: &str) -> Result<()> {
         self.conn.execute(
             "INSERT INTO space(id, code_norm, name, created_at)

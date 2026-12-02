@@ -18,6 +18,10 @@ use tokio_rustls::{client::TlsStream as ClientTlsStream, server::TlsStream as Se
 
 use crate::error::{Error, Result};
 
+/// TLS 配置的公开别名：上层不必直接依赖 rustls
+pub type ServerCfg = Arc<rustls::ServerConfig>;
+pub type ClientCfg = Arc<rustls::ClientConfig>;
+
 /// 证书指纹：BLAKE3(证书 DER)。用于展示与比对，不含密钥材料。
 pub type CertFingerprint = [u8; 32];
 
@@ -319,6 +323,14 @@ pub async fn accept(
     cfg: Arc<rustls::ServerConfig>,
 ) -> Result<ServerTlsStream<TcpStream>> {
     let (sock, _addr) = listener.accept().await?;
+    accept_stream(sock, cfg).await
+}
+
+/// 对已经 accept 的连接做 TLS 握手（监听循环里每个连接各起一个任务时用这个）
+pub async fn accept_stream(
+    sock: TcpStream,
+    cfg: Arc<rustls::ServerConfig>,
+) -> Result<ServerTlsStream<TcpStream>> {
     sock.set_nodelay(true).ok();
     let acceptor = tokio_rustls::TlsAcceptor::from(cfg);
     let tls = tokio::time::timeout(std::time::Duration::from_secs(10), acceptor.accept(sock))
