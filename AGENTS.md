@@ -37,15 +37,15 @@ Flutter 3.50 UI ｜ Rust 1.100 核心（cdylib + flutter_rust_bridge）｜ tokio
 - `transport` TLS 1.3 + 双向证书指纹 pin
 - `sync` 段摘要 + 区间拉取，幂等可重连
 - `transfer` 单源分块传输：256 KiB/块、位图续传、BLAKE3 校验、可读错误码
-- `discovery` mDNS 广播 + 浏览，`PeerPin::DeviceId` 按广播的 device_id pin 证书
+- `discovery` mDNS 广播 + 浏览，`PeerPin::DeviceId` 按广播的 device_id pin 证书；多候选地址按序重试
+- `live` 长连接实时阶段：双向推送、20s 心跳、75s 判定对端失联
 - CLI：`gen / space / init / selftest / serve / sync / discover / find / demo`
 
 **未做**
-- 订阅式实时推送（现在是"每次会话同步一次"）
-- 多网卡/多候选地址的失败重试（现在只取第一个 IPv4）
+- 实时阶段传附件（现在实时阶段只跑事件帧，附件要另起会话）
 - Flutter 壳、二维码、托盘、安装包
 
-**测试**：35 passing，`cargo build` 零 warning。
+**测试**：37 passing，`cargo build` 零 warning。
 
 ## 5. 怎么跑
 
@@ -85,14 +85,14 @@ cargo run -p cozylink-cli -- sync  <tmp>/b.db K7M9-XD4B --addr 127.0.0.1:47421
 - 同步四步：`SummaryRequest → Summary → RangeRequest → Events*`，客户端驱动、服务端应答
 - 展示顺序：段间按 `start_ts`，段内按 `lamport`/`ts_ms`；协议层不管排序
 - 发现：`_cozylink._tcp.local.`，TXT `did/nm/pf/sp`，**不含码**；连接用 `did` pin 证书（`PeerPin::DeviceId`），spaces 最多 8 个
+- 实时：`sync::*_session` 之后接 `live::run`；读必须独立任务（select 取消会截断帧）；`Ping` 20s / 空闲 75s 判死
 
 ## 8. 待办（优先级）
 
 1. **P0 Flutter 壳**：会话列表 / 输入码进群 / 传输中心（当前只有 CLI）
-2. **P0 订阅式实时推送**：连接保持期间新事件立即推，不必等下一次会话
-3. **P1 传输独立数据连接**：附件与控制帧共用一条 TLS 连接，大文件期间消息会排队
-4. P1 媒体消息投影、二维码、多网卡候选重试
-5. P2 离线包导出导入、托盘驻留
+2. **P1 传输独立数据连接**：附件与控制帧共用一条 TLS 连接，大文件期间消息会排队
+3. P1 媒体消息投影、二维码、实时阶段内传附件
+4. P2 离线包导出导入、托盘驻留
 
 ## 9. 变更日志（只追加，一行一条）
 
@@ -100,6 +100,7 @@ cargo run -p cozylink-cli -- sync  <tmp>/b.db K7M9-XD4B --addr 127.0.0.1:47421
 - 2026-11-29 邀请码模型定稿（v0.5）；产出 `protos/cozylink.proto`、`core/migrations/0001_init.sql`
 - 2026-12-02 M0 协议层跑通：framing / TLS pin / 段摘要同步 / CLI 七命令，25 tests
 - 2026-12-02 新建本文件，确立"改完即更新"规则
+- 2026-12-02 实时阶段跑通：`live` 模块双向推送 + 心跳，`serve/find --live`，37 tests
 - 2026-12-02 mDNS 发现跑通：广播 + 浏览 + `--addr` 免填，`discover`/`find` 两命令，35 tests
 - 2026-12-02 附件传输跑通：单源 256KiB 分块 + 位图续传 + 校验，demo 8MiB 92MiB/s，29 tests
 - 2026-12-02 建仓推送 `main`：README / LICENSE(Apache-2.0) / .gitignore / .gitattributes；`target/`、`*.db`、`.workbuddy/` 已忽略

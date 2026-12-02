@@ -13,6 +13,7 @@ pub mod discovery;
 pub mod error;
 pub mod event;
 pub mod framing;
+pub mod live;
 pub mod proto;
 pub mod space;
 pub mod store;

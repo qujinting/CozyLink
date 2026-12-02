@@ -40,18 +40,43 @@ pub struct Peer {
     pub device_id: [u8; 8],
     pub name: String,
     pub platform: String,
-    pub addr: IpAddr,
+    /// 候选地址，已排序：可路由 IPv4 → IPv6 → 回环。
+    /// 对端可能同时有多个网卡（含虚拟网卡），连不上就换下一个。
+    pub addrs: Vec<IpAddr>,
     pub port: u16,
     pub spaces: Vec<[u8; 8]>,
     pub fullname: String,
 }
 
 impl Peer {
+    /// 首选地址（展示用）
     pub fn addr_str(&self) -> String {
-        match self.addr {
-            IpAddr::V6(v6) => format!("[{v6}]:{}", self.port),
-            IpAddr::V4(v4) => format!("{v4}:{}", self.port),
+        match self.addrs.first() {
+            Some(a) => Self::fmt_addr(*a, self.port),
+            None => String::new(),
         }
+    }
+
+    pub fn fmt_addr(addr: IpAddr, port: u16) -> String {
+        match addr {
+            IpAddr::V6(v6) => format!("[{v6}]:{port}"),
+            IpAddr::V4(v4) => format!("{v4}:{port}"),
+        }
+    }
+
+    /// 按候选顺序尝试连接，返回第一个连上的地址
+    pub async fn connect_first(
+        &self,
+        cfg: std::sync::Arc<rustls::ClientConfig>,
+    ) -> crate::Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>> {
+        let mut last: Option<crate::Error> = None;
+        for addr in &self.addrs {
+            match crate::transport::connect(&Self::fmt_addr(*addr, self.port), cfg.clone()).await {
+                Ok(s) => return Ok(s),
+                Err(e) => last = Some(e),
+            }
+        }
+        Err(last.unwrap_or_else(|| crate::Error::Codec("对端没有可用地址".into())))
     }
 
     pub fn has_space(&self, space_id: &[u8; 8]) -> bool {
@@ -271,7 +296,10 @@ impl Discovery {
                     return Some(DiscoveryEvent::Ignored);
                 }
 
-                let addr = pick_addr(&info)?;
+                let addrs = collect_addrs(&info);
+                if addrs.is_empty() {
+                    return Some(DiscoveryEvent::Ignored);
+                }
                 let peer = Peer {
                     device_id,
                     name: info
@@ -279,7 +307,7 @@ impl Discovery {
                         .unwrap_or("未知设备")
                         .to_string(),
                     platform: info.get_property_val_str("pf").unwrap_or("?").to_string(),
-                    addr,
+                    addrs,
                     port: info.get_port(),
                     spaces: parse_spaces(info.get_property_val_str("sp").unwrap_or("")),
                     fullname: info.get_fullname().to_string(),
@@ -356,23 +384,24 @@ impl Drop for Discovery {
     }
 }
 
-/// 选一个可用的地址：优先 IPv4，其次任意。
-/// 同一台机器会同时广播多个网卡地址（含虚拟网卡），这里不做可达性探测——
-/// 连不上会由上层换下一个候选。
-fn pick_addr(info: &mdns_sd::ResolvedService) -> Option<IpAddr> {
-    let mut v4: Vec<IpAddr> = info
+/// 候选地址排序：可路由 IPv4 → IPv6 → 回环。
+///
+/// 回环放最后是因为跨设备连接时它必然失败；但同机调试时它又能用，所以不能直接丢。
+/// mdns-sd 每次解析拿到的记录集可能不同（A/AAAA 分两次到），因此必须保留全部候选。
+fn collect_addrs(info: &mdns_sd::ResolvedService) -> Vec<IpAddr> {
+    let mut all: Vec<IpAddr> = info
         .get_addresses()
         .iter()
         .map(|s| s.to_ip_addr())
-        .filter(|ip| ip.is_ipv4())
         .collect();
-    v4.sort();
-    v4.into_iter().next().or_else(|| {
-        info.get_addresses()
-            .iter()
-            .map(|s| s.to_ip_addr())
-            .min_by_key(|ip| ip.to_string())
-    })
+    all.sort();
+    all.dedup();
+
+    let mut out: Vec<IpAddr> = Vec::with_capacity(all.len());
+    out.extend(all.iter().filter(|ip| ip.is_ipv4() && !ip.is_loopback()));
+    out.extend(all.iter().filter(|ip| ip.is_ipv6() && !ip.is_loopback()));
+    out.extend(all.iter().filter(|ip| ip.is_loopback()));
+    out
 }
 
 #[cfg(test)]
@@ -436,7 +465,7 @@ mod tests {
             device_id: [1; 8],
             name: "手机".into(),
             platform: "android".into(),
-            addr: "192.168.1.5".parse().unwrap(),
+            addrs: vec!["192.168.1.5".parse().unwrap()],
             port: 47420,
             spaces: vec![[7; 8]],
             fullname: "x".into(),

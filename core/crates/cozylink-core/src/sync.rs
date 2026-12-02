@@ -48,7 +48,7 @@ pub struct Outcome {
     pub pulled: usize,
 }
 
-fn frame(body: Body) -> pb::Frame {
+pub(crate) fn frame(body: Body) -> pb::Frame {
     pb::Frame {
         ver: 1,
         stream_id: 0,
@@ -99,7 +99,7 @@ fn hello(ctx: &Ctx<'_>) -> pb::Hello {
 }
 
 /// 落库一条事件：解密 → 写 event → 写投影
-fn apply_event(store: &mut Store, space: &DerivedSpace, ev: pb::Event) -> Result<bool> {
+pub(crate) fn apply_event(store: &mut Store, space: &DerivedSpace, ev: pb::Event) -> Result<bool> {
     if store.get_event(&ev.id)?.is_some() {
         return Ok(false); // 幂等
     }
@@ -185,8 +185,20 @@ fn summary_msg(space: &DerivedSpace, local: &[crate::store::SegmentSummary]) -> 
     }
 }
 
-/// 客户端：驱动一次完整同步
+/// 客户端：驱动一次完整同步，结束后关闭连接（一次性会话用这个）
 pub async fn drive<S>(stream: &mut S, ctx: &mut Ctx<'_>) -> Result<Outcome>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let out = drive_session(stream, ctx).await?;
+    // 主动 close_notify，避免 Windows 上对端读到 RST(10053)
+    use tokio::io::AsyncWriteExt;
+    let _ = stream.shutdown().await;
+    Ok(out)
+}
+
+/// 客户端：只做一次同步，**不关闭连接**，留给 [`crate::live`] 继续用
+pub async fn drive_session<S>(stream: &mut S, ctx: &mut Ctx<'_>) -> Result<Outcome>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -288,15 +300,35 @@ where
         }
     }
 
-    // 主动 close_notify，避免 Windows 上对端读到 RST(10053)
-    use tokio::io::AsyncWriteExt;
-    let _ = stream.shutdown().await;
-
     Ok(outcome)
 }
 
-/// 服务端：严格按客户端的顺序应答
+/// 服务端：严格按客户端的顺序应答，并继续响应附件请求直到对端关闭（一次性会话用这个）
 pub async fn serve<S>(stream: &mut S, ctx: &mut Ctx<'_>) -> Result<Outcome>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let out = serve_session(stream, ctx).await?;
+
+    // ---------- 响应附件请求 ----------
+    loop {
+        match read_frame(stream).await {
+            Ok(Some(f)) => match f.body {
+                Some(Body::BlobFetch(req)) => {
+                    crate::transfer::serve_blob(stream, ctx.store, &ctx.device_id, &req).await?;
+                }
+                Some(Body::Error(_)) | None => break,
+                Some(_) => break,
+            },
+            _ => break, // 对端关闭或读错误，会话正常结束
+        }
+    }
+
+    Ok(out)
+}
+
+/// 服务端：只应答一次同步，**不关闭连接**，留给 [`crate::live`] 继续用
+pub async fn serve_session<S>(stream: &mut S, ctx: &mut Ctx<'_>) -> Result<Outcome>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -361,20 +393,6 @@ where
         match read_one(stream).await?.body {
             Some(Body::SyncDone(_)) => {}
             other => return Err(unexpected("SyncDone", other)),
-        }
-    }
-
-    // ---------- 响应附件请求 ----------
-    loop {
-        match read_frame(stream).await {
-            Ok(Some(f)) => match f.body {
-                Some(Body::BlobFetch(req)) => {
-                    crate::transfer::serve_blob(stream, ctx.store, &ctx.device_id, &req).await?;
-                }
-                Some(Body::Error(_)) | None => break,
-                Some(_) => break,
-            },
-            _ => break, // 对端关闭或读错误，会话正常结束
         }
     }
 

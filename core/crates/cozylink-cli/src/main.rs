@@ -9,6 +9,7 @@ use clap::{Parser, Subcommand};
 use cozylink_core::crypto::DeviceIdentity;
 use cozylink_core::discovery::{Announce, Discovery, Peer};
 use cozylink_core::event::{build, EventDraft};
+use cozylink_core::live::{self, EndReason, LiveHandle, LiveOptions};
 use cozylink_core::proto::v1::EventType;
 use cozylink_core::space::{self, DerivedSpace};
 use cozylink_core::store::Store;
@@ -57,6 +58,9 @@ enum Cmd {
         /// 只信任这个 device_id（16 hex）；与 --expect 二选一
         #[arg(long)]
         expect_device: Option<String>,
+        /// 同步完不断开，进入实时阶段（新消息即时推送）
+        #[arg(long)]
+        live: bool,
     },
     /// 广播自己的空间并列出 mDNS 上发现的同码设备
     Discover {
@@ -77,6 +81,12 @@ enum Cmd {
         secs: u64,
         #[arg(long)]
         say: Option<String>,
+        /// 同步完不断开，进入实时阶段
+        #[arg(long)]
+        live: bool,
+        /// 实时阶段停留多久（秒），0 表示直到对端断开
+        #[arg(long, default_value_t = 0)]
+        watch: u64,
     },
     /// 连接另一端并同步
     Sync {
@@ -130,6 +140,7 @@ async fn run(cli: Cli) -> Result<()> {
             say,
             no_mdns,
             expect_device,
+            live,
         } => {
             serve(
                 &db,
@@ -139,6 +150,7 @@ async fn run(cli: Cli) -> Result<()> {
                 expect_device.as_deref(),
                 say.as_deref(),
                 !no_mdns,
+                live,
             )
             .await?
         }
@@ -155,7 +167,9 @@ async fn run(cli: Cli) -> Result<()> {
             code,
             secs,
             say,
-        } => find_cmd(&db, &code, secs, say.as_deref()).await?,
+            live,
+            watch,
+        } => find_cmd(&db, &code, secs, say.as_deref(), live, watch).await?,
         Cmd::Demo { code, addr } => demo(&code, &addr).await?,
     }
     Ok(())
@@ -413,6 +427,7 @@ async fn serve(
     expect_device: Option<&str>,
     say_text: Option<&str>,
     mdns: bool,
+    live_mode: bool,
 ) -> Result<()> {
     let mut store = Store::open(db)?;
     let ident = load_identity(&mut store)?;
@@ -462,16 +477,45 @@ async fn serve(
         println!("TLS 握手完成，开始同步");
 
         let mut ctx = make_ctx(&mut store, &space, &ident, home, "server", 1);
-        match sync::serve(&mut stream, &mut ctx).await {
-            Ok(out) => {
-                report(&out);
-                print_timeline(&store, &space);
+        if live_mode {
+            // 实时阶段：同步一次后不断开，等本端 UI 通过 LiveHandle 推新事件
+            let synced = match sync::serve_session(&mut stream, &mut ctx).await {
+                Ok(out) => out,
+                Err(e) => {
+                    eprintln!("本次同步失败：{e}");
+                    continue;
+                }
+            };
+            report(&synced);
+
+            let (handle, rx) = LiveHandle::channel();
+            println!("进入实时阶段（Ctrl-C 结束）");
+            match live::run(stream, &mut ctx, rx, LiveOptions::default()).await {
+                Ok((stats, reason)) => println!("{}（{}）", stats.summary(), reason_cn(reason)),
+                Err(e) => eprintln!("实时阶段结束：{e}"),
             }
-            Err(e) => {
-                // 单次会话失败不该让监听退出
-                eprintln!("本次会话失败：{e}");
+            let _ = handle;
+            print_timeline(&store, &space);
+        } else {
+            match sync::serve(&mut stream, &mut ctx).await {
+                Ok(out) => {
+                    report(&out);
+                    print_timeline(&store, &space);
+                }
+                Err(e) => {
+                    // 单次会话失败不该让监听退出
+                    eprintln!("本次会话失败：{e}");
+                }
             }
         }
+    }
+}
+
+fn reason_cn(r: EndReason) -> &'static str {
+    match r {
+        EndReason::PeerClosed => "对端断开",
+        EndReason::LocalShutdown => "本端结束",
+        EndReason::IdleTimeout => "心跳超时",
     }
 }
 
@@ -561,7 +605,14 @@ async fn discover_cmd(code: &str, secs: u64, db: Option<&Path>) -> Result<()> {
 }
 
 /// 发现 → 连过去 → 同步。替代 `sync --addr`，不用手填 IP。
-async fn find_cmd(db: &Path, code: &str, secs: u64, say_text: Option<&str>) -> Result<()> {
+async fn find_cmd(
+    db: &Path,
+    code: &str,
+    secs: u64,
+    say_text: Option<&str>,
+    live_mode: bool,
+    watch: u64,
+) -> Result<()> {
     let mut store = Store::open(db)?;
     let ident = load_identity(&mut store)?;
     let home = load_home(&mut store)?;
@@ -586,12 +637,57 @@ async fn find_cmd(db: &Path, code: &str, secs: u64, say_text: Option<&str>) -> R
     // 按广播里的 device_id pin 证书：广播可能被伪造，证书伪造不了
     let tls = TlsIdentity::from_seed(&ident.seed())?;
     let cfg = tls.client_config(PeerPin::DeviceId(peer.device_id))?;
-    let mut stream = transport::connect(&peer.addr_str(), cfg).await?;
+    // 对端可能有多个网卡地址，逐个试
+    let mut stream = peer.connect_first(cfg).await?;
     println!("TLS 握手完成（已按 device_id 校验），开始同步");
 
     let mut ctx = make_ctx(&mut store, &space, &ident, home, "client", 2);
-    let out = sync::drive(&mut stream, &mut ctx).await?;
-    report(&out);
+    {
+        if !live_mode {
+            let out = sync::drive(&mut stream, &mut ctx).await?;
+            report(&out);
+            print_timeline(&store, &space);
+            disc.shutdown();
+            return Ok(());
+        }
+
+        // 实时阶段：同步完保留连接
+        let out = sync::drive_session(&mut stream, &mut ctx).await?;
+        report(&out);
+        let (handle, rx) = LiveHandle::channel();
+        println!(
+            "进入实时阶段{}",
+            if watch > 0 {
+                format!("（{watch} 秒后自动退出）")
+            } else {
+                "（Ctrl-C 结束）".to_string()
+            }
+        );
+
+        let running = live::run(stream, &mut ctx, rx, LiveOptions::default());
+        tokio::pin!(running);
+        let idle = tokio::time::sleep(std::time::Duration::from_secs(watch));
+        tokio::pin!(idle);
+        if watch > 0 {
+            tokio::select! {
+                res = &mut running => match res {
+                    Ok((stats, reason)) => println!("{}（{}）", stats.summary(), reason_cn(reason)),
+                    Err(e) => eprintln!("实时阶段结束：{e}"),
+                },
+                _ = &mut idle => {
+                    handle.shutdown();
+                    if let Ok((stats, reason)) = running.await {
+                        println!("{}（{}）", stats.summary(), reason_cn(reason));
+                    }
+                }
+            }
+        } else {
+            match running.await {
+                Ok((stats, reason)) => println!("{}（{}）", stats.summary(), reason_cn(reason)),
+                Err(e) => eprintln!("实时阶段结束：{e}"),
+            }
+        }
+    }
     print_timeline(&store, &space);
     disc.shutdown();
     Ok(())
