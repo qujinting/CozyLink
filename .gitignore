@@ -14,5 +14,5 @@
 .DS_Store
 Thumbs.db
 
-# Android 原生库由 scripts/build-native.sh android 生成
-/app/android/app/src/main/jniLibs/*.so
+# Android 原生库由 scripts/build-native.sh android 生成（三 ABI，共约 20MB，不进库）
+/app/android/app/src/main/jniLibs/**/*.so

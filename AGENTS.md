@@ -98,7 +98,7 @@ cd app && dart run tool/ffi_smoke.dart   # 无窗口跑一遍 FFI
 ```bash
 # 安卓（需要 ANDROID_HOME / ANDROID_NDK_HOME / JAVA_HOME；JDK 25 可用）
 export ANDROID_HOME=<sdk> ANDROID_NDK_HOME=<sdk>/ndk/28.2.13676358
-bash scripts/build-native.sh android      # 三 ABI 的 .so → app/android/app/src/main/jniLibs
+bash scripts/build-native.sh android      # 三 ABI 的 .so → app/android/app/src/main/jniLibs（产物不进库，clone 后必跑）
 cd app && flutter build apk --debug
 # 离线/免 wrapper：GRADLE_BIN=<gradle 安装目录>/bin bash scripts/build-apk.sh debug
 adb install -r app/build/app/outputs/flutter-apk/app-debug.apk
