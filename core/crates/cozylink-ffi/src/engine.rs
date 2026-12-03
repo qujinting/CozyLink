@@ -267,6 +267,14 @@ fn driver(
 fn apply_discovery(state: &mut State, ev: DiscoveryEvent) -> Option<Value> {
     match ev {
         DiscoveryEvent::PeerUp(p) => {
+            log::info!(
+                "发现设备 {}（{} / {}）@ {}:{}",
+                hex::encode(&p.device_id[..4]),
+                p.name,
+                p.platform,
+                p.addr_str(),
+                p.port
+            );
             state.peers.insert(p.device_id, p.clone());
             Some(json!({
                 "v": 1, "type": "event", "kind": "peer.up",
@@ -274,6 +282,7 @@ fn apply_discovery(state: &mut State, ev: DiscoveryEvent) -> Option<Value> {
             }))
         }
         DiscoveryEvent::PeerDown(id) => {
+            log::info!("设备 {} 下线", hex::encode(&id[..4]));
             state.peers.remove(&id);
             Some(json!({
                 "v": 1, "type": "event", "kind": "peer.down",
@@ -358,10 +367,22 @@ fn spawn_if_long(state: &mut State, id: u64, raw: &str) -> Handled {
 
     let env = state.net_env();
     let tx = state.msg_tx.clone();
+    let hash_head = hex::encode(&hash[..4.min(hash.len())]);
+    log::info!("拉取附件 {hash_head} ← {addr}");
     tokio::task::spawn_local(async move {
+        let started = std::time::Instant::now();
         let (ok, payload) = match blob_fetch_net(&env, &addr, pin, hash, &tx).await {
-            Ok(v) => (true, v),
-            Err(e) => (false, e.into_json()),
+            Ok(v) => {
+                log::info!(
+                    "附件 {hash_head} 完成（{}ms）",
+                    started.elapsed().as_millis()
+                );
+                (true, v)
+            }
+            Err(e) => {
+                log::warn!("附件 {hash_head} 失败：{}", e.message);
+                (false, e.into_json())
+            }
         };
         let _ = tx.send(match ok {
             true => json!({"v":1,"type":"reply","id":id,"ok":true,"result":payload}),
@@ -505,6 +526,7 @@ async fn serve_conn(
     let mut stream = match transport::accept_stream(sock, cfg).await {
         Ok(s) => s,
         Err(e) => {
+            log::error!("入站连接 TLS 握手失败（会话 {session_id}）：{e}");
             let _ = msg_tx.send(json!({
                 "v":1,"type":"event","kind":"session.error",
                 "data":{"stage":"tls","message":format!("{e}")}
@@ -516,6 +538,7 @@ async fn serve_conn(
     let mut store = match Store::open(&db) {
         Ok(s) => s,
         Err(e) => {
+            log::error!("会话打开数据库失败：{e}");
             let _ = msg_tx.send(json!({
                 "v":1,"type":"event","kind":"session.error",
                 "data":{"stage":"db","message":format!("{e}")}
@@ -552,12 +575,14 @@ async fn serve_conn(
         let out = sync::serve_session(&mut stream, &mut ctx).await?;
         if out.blob_only {
             // 对端只是来取附件的，服务完就断开，不进实时阶段
+            log::info!("会话 {session_id}：对端只取附件，已结束");
             return Ok(());
         }
         let _ = msg_tx.send(json!({
             "v":1,"type":"event","kind":"sync.done",
             "data":{"pulled":out.pulled,"pushed":out.pushed,"direction":"in"}
         }));
+        log::info!("会话 {session_id}：进入实时阶段");
         live::run(stream, &mut ctx, rx, LiveOptions::default(), Some(ntx)).await?;
         Ok(())
     }
@@ -566,10 +591,13 @@ async fn serve_conn(
     live.borrow_mut().remove(&session_id);
 
     if let Err(e) = result {
+        log::warn!("会话 {session_id} 结束：{e}");
         let _ = msg_tx.send(json!({
             "v":1,"type":"event","kind":"session.error",
             "data":{"stage":"session","message":format!("{e}")}
         }));
+    } else {
+        log::info!("会话 {session_id} 正常结束");
     }
 }
 
@@ -633,7 +661,15 @@ async fn dispatch(state: &mut State, raw: &str) -> (bool, Value) {
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
     let params = req.get("params").cloned().unwrap_or(Value::Null);
 
-    match call(state, method, &params).await {
+    let started = std::time::Instant::now();
+    let r = call(state, method, &params).await;
+    let ms = started.elapsed().as_millis();
+    // 只记方法名和耗时：参数里有邀请码，日志里不能留
+    match &r {
+        Ok(_) => log::debug!("{method} ok（{ms}ms）"),
+        Err(e) => log::warn!("{method} 失败（{ms}ms）：{}", e.message),
+    }
+    match r {
         Ok(v) => (true, v),
         Err(e) => (false, e.into_json()),
     }
@@ -653,6 +689,7 @@ async fn call(state: &mut State, method: &str, p: &Value) -> ApiResult {
             state.port = 0;
             state.peers.clear();
             state.live.borrow_mut().clear();
+            log::info!("引擎停止监听");
             Ok(json!({ "started": false }))
         }
 
@@ -1012,6 +1049,13 @@ async fn start_engine(state: &mut State, p: &Value) -> ApiResult {
 
     state.started = true;
     state.port = port;
+    log::info!(
+        "引擎开始监听 {}:{}，设备 {}，空间 {} 个",
+        "0.0.0.0",
+        port,
+        hex::encode(&state.svc.device_id()[..4]),
+        space_ids.len()
+    );
 
     Ok(json!({
         "started": true,
@@ -1121,9 +1165,28 @@ pub extern "C" fn czl_open(config_json: *const c_char) -> *mut Engine {
             return std::ptr::null_mut();
         }
     };
+
+    // 日志在这里装配：安卓进 logcat，桌面进 stderr。
+    // 级别可用 config 里的 "log" 覆盖（off/error/warn/info/debug/trace），
+    // 不传就按构建类型走：debug 构建给 debug，release 给 info。
+    let level = cfg
+        .get("log")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(cozylink_core::logging::parse_level)
+        .unwrap_or_else(|| cozylink_core::logging::default_level(cfg!(debug_assertions)));
+    cozylink_core::logging::init(level);
+    cozylink_core::logging::install_panic_hook();
+    log::info!(
+        "引擎打开：{} / {}，日志级别 {level}",
+        platform_tag(),
+        cfg.get("db").and_then(Value::as_str).unwrap_or("<无 db>")
+    );
+
     match Engine::open(&cfg) {
         Ok(e) => Box::into_raw(Box::new(e)),
         Err(e) => {
+            log::error!("引擎打开失败：{e}");
             set_last_error(e);
             std::ptr::null_mut()
         }

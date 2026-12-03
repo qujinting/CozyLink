@@ -197,7 +197,12 @@ class AppState extends ChangeNotifier {
       final dir = await AppPaths.dataDir();
       final db = File('${dir.path}${Platform.pathSeparator}cozylink.db');
 
-      final engine = CozyEngine.open(dbPath: db.path, deviceName: _hostName());
+      final engine = CozyEngine.open(
+        dbPath: db.path,
+        deviceName: _hostName(),
+        // 开发期要多看几行；发布期 info 就够，别把 logcat 刷爆
+        logLevel: kDebugMode ? 'debug' : 'info',
+      );
       _engine = engine;
       _sub = engine.events.listen(_onEvent);
 

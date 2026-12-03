@@ -240,6 +240,17 @@ impl Discovery {
             .browse(MDNS_SERVICE)
             .map_err(|e| Error::Discovery(format!("浏览服务失败：{e}")))?;
 
+        if registered {
+            log::info!(
+                "mDNS 已广播 {}:{}（空间 {} 个）",
+                fullname,
+                announce.port,
+                announce.spaces.len()
+            );
+        } else {
+            log::info!("mDNS 只浏览不广播（device {}）", hex::encode(local_id));
+        }
+
         Ok(Self {
             daemon,
             rx,

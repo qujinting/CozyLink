@@ -160,9 +160,20 @@ class CozyEngine {
   NativeCallable<EventCbNative>? _callable;
 
   /// 打开引擎。失败时抛 [EngineError]（消息来自 `czl_last_error`）。
-  static CozyEngine open({required String dbPath, String deviceName = '本机'}) {
+  ///
+  /// [logLevel] 交给 Rust 装配日志：安卓进 logcat（tag `CozyLink`），
+  /// 桌面进 stderr。debug 构建默认 debug，release 默认 info。
+  static CozyEngine open({
+    required String dbPath,
+    String deviceName = '本机',
+    String? logLevel,
+  }) {
     final api = NativeApi.instance;
-    final cfg = jsonEncode({'db': dbPath, 'device_name': deviceName});
+    final cfg = jsonEncode({
+      'db': dbPath,
+      'device_name': deviceName,
+      'log': ?logLevel,
+    });
     final handle = api.open(cfg);
     if (handle == nullptr) {
       throw EngineError('open_failed', api.lastError());

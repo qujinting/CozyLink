@@ -52,6 +52,9 @@ Flutter 3.50 UI（dart:ffi，无 codegen）｜ Rust 1.100 核心（cdylib + 手�
 - 手动同步会记住对端地址（`_rememberPeer`），同步完立刻能下载附件
 - 传输可见：`transfer.progress`（200ms 限流）+ 卡片进度条 + 会话页「下载全部」按待下载计数打角标；
   中断的传输在清单里显示"可续传"，点「继续」接着传
+- 日志：`cozylink_core::logging` 统一装配（安卓进 logcat，tag `CozyLink`；桌面进 stderr）。
+  引擎/同步/传输/发现关键路径都有埋点，`czl_open` 装 panic hook；级别可被 config 的 `log` 字段或
+  `CZL_LOG` 环境变量（CLI）覆盖
 - `app/lib/native.dart` dart:ffi 绑定：请求返回 Future、事件走 Stream；`tool/ffi_smoke.dart` 无窗口跑通全链路
 - Android 侧：`MainActivity`（MulticastLock / 应用目录 / 保活开关）+ `KeepAliveService`（前台服务 + partial WakeLock）
 - 首页「手填地址同步」：mDNS 不通时直接连 `IP:端口`（`peer.sync`），已用它跑通 **安卓 ↔ Windows 真实跨平台同步**
@@ -139,8 +142,10 @@ adb install -r app/build/app/outputs/flutter-apk/app-debug.apk
     现象是 `adb push` 报成功但设备上没文件。加 `MSYS_NO_PATHCONV=1`。
 21. **业务拒绝不能复用 `Error::Codec`**。`Codec` 的 Display 前缀是"数据格式错误"，直接透给用户会变成
     "下载失败：数据格式错误：源文件已不存在："。已加 `Error::Rejected`（Display 就是原话）。
-22. **安卓上没有 Rust 日志**。Rust 的 `eprintln!` 不会进 logcat（未接 `android_logger`），排查引擎问题要靠
-    返回值/事件；接日志是待办。
+22. **安卓上 `eprintln!` 不进 logcat**（stderr 没人接）。要写日志一律用 `log::info!` 这类宏，
+    由 `cozylink_core::logging` 装配：安卓走 liblog 的 `__android_log_write`，桌面走 stderr。
+    不要去引 `android_logger`：NDK 自带 liblog，`#[link(name = "log")]` 一行就够，
+    少一层依赖也少一次版本对齐。
 23. **驱动循环不能被 `await` 占住**。引擎是单线程 + `LocalSet`，`dispatch` 里直接 await 一个长任务（比如
     传 200MB 附件）时，`msg_tx` 里堆着的进度事件一个都发不出去，界面要等传完才一次全收到。长任务一律
     `spawn_local`，用一份 owned 快照（`NetEnv`）脱离 `State`，应答也从 `msg_tx` 回。现在 `blob.fetch` 这么走，
@@ -165,6 +170,9 @@ adb install -r app/build/app/outputs/flutter-apk/app-debug.apk
   `transfer.list`；事件 `peer.up|down`、`sync.done`、`message.new`、`session.error`、
   `transfer.progress{hash,done,total,state}`
 - 每个网络会话**另开一条 Store 连接**（WAL + busy_timeout），共用会锁死 UI 请求
+- 日志：`log::info!` 等宏；`cozylink_core::logging::init` 在 `czl_open` 里装配一次。
+  **永不打印邀请码 / space_key / 消息正文**，设备与空间只打 4~8 位 hex 前缀。
+  看安卓日志：`adb logcat -s CozyLink`；看桌面/CLI：`CZL_LOG=debug`
 - FFI：`czl_open(config)` → `czl_set_event_cb` → `czl_request(json)` 返回 id → 回调拿
   `{"type":"reply","id":N,"ok":..}`；事件 `{"type":"event","kind":..}`；头文件在 `core/crates/cozylink-ffi/include/`
 - **回调里的字符串由接收方释放**（`czl_string_free`）；Rust 只负责分配
@@ -176,9 +184,8 @@ adb install -r app/build/app/outputs/flutter-apk/app-debug.apk
 
 1. **P0 真机联调**：安卓已跑通模拟器，缺真机验证 mDNS（模拟器在 NAT 后测不了）
 2. **P1 传输独立数据连接**：附件与控制帧共用一条 TLS 连接，大文件期间消息会排队
-3. **P1 安卓日志**：接 `android_logger`，否则引擎问题只能靠返回值猜
-4. P1 媒体消息投影（缩略图）、二维码、实时阶段内传附件
-5. P2 离线包导出导入、托盘驻留
+3. P1 媒体消息投影（缩略图）、二维码、实时阶段内传附件
+4. P2 离线包导出导入、托盘驻留
 
 ## 9. 变更日志（只追加，一行一条）
 

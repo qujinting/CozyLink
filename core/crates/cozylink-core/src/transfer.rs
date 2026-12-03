@@ -89,15 +89,29 @@ where
 {
     let Some(path) = store.local_blob_path(&req.blob_hash, self_device)? else {
         // 本机不是源设备，或者文件已被移走
+        log::warn!(
+            "拒绝发送 {}：本机不是源设备或文件已移走",
+            hex::encode(&req.blob_hash[..4.min(req.blob_hash.len())])
+        );
         send(stream, reject(pb::BlobErrorCode::SourceMissing)).await?;
         return Ok(0);
     };
 
     let Ok(meta) = tokio::fs::metadata(&path).await else {
+        log::warn!(
+            "拒绝发送 {}：文件不存在于 {}",
+            hex::encode(&req.blob_hash[..4.min(req.blob_hash.len())]),
+            path.display()
+        );
         send(stream, reject(pb::BlobErrorCode::SourceMissing)).await?;
         return Ok(0);
     };
     let size = meta.len();
+    log::info!(
+        "发送附件 {}（{} 字节）",
+        hex::encode(&req.blob_hash[..4.min(req.blob_hash.len())]),
+        size
+    );
 
     send(
         stream,
@@ -249,6 +263,14 @@ where
         bitmap = vec![0u8; bitmap_len(size)];
     }
 
+    log::info!(
+        "拉取附件 {}（{} 字节，{}）",
+        hex::encode(&req.blob_hash[..4.min(req.blob_hash.len())]),
+        size,
+        if resumable { "续传" } else { "从零开始" }
+    );
+    let started = std::time::Instant::now();
+
     send(stream, Body::BlobAccept(pb::BlobAccept {})).await?;
     send(
         stream,
@@ -323,6 +345,12 @@ where
         let _ = store.put_transfer_state(
             &req.blob_hash, peer_device, "in", size, already + received, &bitmap, "paused",
         );
+        log::warn!(
+            "附件中断 {}：已收 {}/{}，{e}",
+            hex::encode(&req.blob_hash[..4.min(req.blob_hash.len())]),
+            already + received,
+            size
+        );
         return Err(e);
     }
 
@@ -334,6 +362,10 @@ where
     if actual != req.blob_hash {
         let _ = tokio::fs::remove_file(&tmp).await;
         send(stream, reject(pb::BlobErrorCode::HashMismatch)).await?;
+        log::error!(
+            "附件校验失败，已丢弃 {}",
+            hex::encode(&req.blob_hash[..4.min(req.blob_hash.len())])
+        );
         return Err(Error::Crypto("接收文件校验失败".into()));
     }
 
@@ -353,6 +385,15 @@ where
     store.upsert_blob(&req.blob_hash, size, "", "", role, 0, 0, "")?;
     store.register_blob_source(&req.blob_hash, self_device, &final_path, true)?;
     store.clear_transfer(&req.blob_hash, peer_device, "in")?;
+
+    let ms = started.elapsed().as_millis().max(1);
+    log::info!(
+        "附件到手 {}：{} 字节，用时 {} ms（{} KB/s）",
+        hex::encode(&req.blob_hash[..4.min(req.blob_hash.len())]),
+        size,
+        ms,
+        (size as u128 / ms) as u64
+    );
 
     send(
         stream,

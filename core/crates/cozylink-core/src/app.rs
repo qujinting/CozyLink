@@ -126,6 +126,13 @@ impl Service {
             None => self.spaces.push((d.clone(), name.clone())),
         }
 
+        // 只打 space_id 前缀：码就是密钥，进日志等于泄露
+        log::info!(
+            "加入空间 {}（共 {} 个）",
+            hex::encode(&d.space_id[..4]),
+            self.spaces.len()
+        );
+
         Ok(SpaceView {
             id: d.space_id,
             code: d.normalized,
@@ -220,6 +227,12 @@ impl Service {
         let mime = mime.unwrap_or("application/octet-stream").to_string();
 
         let hash = crate::transfer::hash_file(path).await?;
+        log::info!(
+            "登记附件 {}（{}，{} 字节）",
+            hex::encode(&hash[..4]),
+            file_name,
+            size
+        );
         self.store
             .upsert_blob(&hash, size, &mime, &file_name, "original", 0, 0, "")?;
         self.store

@@ -126,6 +126,9 @@ enum Cmd {
 }
 
 fn main() -> Result<()> {
+    // 默认不装日志：命令行自己的输出才是给用户看的。
+    // 要看引擎内部：CZL_LOG=debug cargo run -p cozylink-cli -- demo ...
+    cozylink_core::logging::init_from_env();
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async { run(Cli::parse()).await })
 }

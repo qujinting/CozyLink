@@ -238,6 +238,15 @@ where
         peer_id: Some(remote_hello.device_id.clone()),
         ..Outcome::default()
     };
+    log::info!(
+        "同步开始 → {}（{}），共同空间 {} 个",
+        hex::encode(&remote_hello.device_id[..4.min(remote_hello.device_id.len())]),
+        remote_hello.name,
+        common.len()
+    );
+    if common.is_empty() {
+        log::warn!("没有共同空间：对端不在同一个邀请码下，同步不会有内容");
+    }
 
     for space in &common {
         // ---------- 拉取 ----------
@@ -322,7 +331,7 @@ where
                 Ok(_) => outcome.pulled += 1,
                 Err(e) => {
                     // 单个附件失败不应中断会话
-                    eprintln!(
+                    log::warn!(
                         "附件拉取失败 {}: {e}",
                         hex::encode(&hash[..4.min(hash.len())])
                     );
@@ -331,6 +340,11 @@ where
         }
     }
 
+    log::info!(
+        "同步结束 ← 拉取 {} 条，推送 {} 条",
+        outcome.pulled,
+        outcome.pushed
+    );
     Ok(outcome)
 }
 

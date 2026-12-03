@@ -347,6 +347,7 @@ dependencies = [
  "chacha20poly1305",
  "ed25519-dalek",
  "hex",
+ "log",
  "mdns-sd",
  "prost",
  "prost-build",
@@ -367,6 +368,7 @@ version = "0.1.0"
 dependencies = [
  "cozylink-core",
  "hex",
+ "log",
  "serde_json",
  "tokio",
 ]
