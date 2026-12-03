@@ -737,7 +737,7 @@ mod tests {
             blobs_root: None,
             wanted_blobs: Vec::new(),
         };
-        let mut ctx_b = Ctx {
+        let ctx_b = Ctx {
             store: &mut b,
             spaces: vec![space.clone()],
             device_id: vec![8; 8],

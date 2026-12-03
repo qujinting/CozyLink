@@ -109,6 +109,63 @@ class Message {
       );
 }
 
+/// 一条附件的传输进度（字节）。`total` 为 0 表示还没拿到 Offer。
+class TransferProgress {
+  const TransferProgress({required this.done, required this.total});
+
+  final int done;
+  final int total;
+
+  double get fraction => total <= 0 ? 0 : (done / total).clamp(0.0, 1.0);
+
+  String get label {
+    if (total <= 0) return '连接中…';
+    return '${(fraction * 100).floor()}%';
+  }
+}
+
+/// 待下载清单里的一条：库里有引用、本机没有实体
+class PendingBlob {
+  const PendingBlob({
+    required this.spaceId,
+    required this.hash,
+    required this.name,
+    required this.origin,
+    required this.size,
+    required this.done,
+    required this.total,
+    required this.online,
+    required this.state,
+  });
+
+  final String spaceId;
+  final String hash;
+  final String name;
+  final String origin;
+  final int size;
+  final int done;
+  final int total;
+  /// 源设备此刻是否在线（不在线就下不了，这是产品的硬约束）
+  final bool online;
+  /// queued / active / paused
+  final String state;
+
+  /// 断点续传的中断点
+  bool get resumable => state == 'paused' && done > 0 && done < total;
+
+  factory PendingBlob.fromJson(Map<String, dynamic> j) => PendingBlob(
+        spaceId: j['space_id'] as String? ?? '',
+        hash: j['hash'] as String? ?? '',
+        name: j['name'] as String? ?? '',
+        origin: j['origin'] as String? ?? '',
+        size: (j['size'] as num?)?.toInt() ?? 0,
+        done: (j['done'] as num?)?.toInt() ?? 0,
+        total: (j['total'] as num?)?.toInt() ?? 0,
+        online: j['online'] == true,
+        state: j['state'] as String? ?? 'queued',
+      );
+}
+
 class AppState extends ChangeNotifier {
   CozyEngine? _engine;
   StreamSubscription<EngineEvent>? _sub;
@@ -151,6 +208,7 @@ class AppState extends ChangeNotifier {
 
       await _reloadSpaces();
       await startEngine();
+      await reloadTransfers();
     } on EngineError catch (e) {
       fatalError = e.toString();
     } catch (e) {
@@ -281,6 +339,7 @@ class AppState extends ChangeNotifier {
             .where((p) => p.deviceId != ev.data['device_id'])
             .toList();
         notifyListeners();
+        reloadTransfers();
       case 'message.new':
         final sid = ev.data['space_id'] as String?;
         if (sid == null) return;
@@ -292,6 +351,20 @@ class AppState extends ChangeNotifier {
         notifyListeners();
       case 'sync.done':
         lastSync = '同步完成：拉取 ${ev.data['pulled']}，推送 ${ev.data['pushed']}';
+        notifyListeners();
+        // 同步后可能带进来新的附件引用，清单要跟着变
+        reloadTransfers();
+      case 'transfer.progress':
+        final hash = ev.data['hash'] as String?;
+        if (hash == null) return;
+        if (ev.data['state'] == 'failed') {
+          downloading.remove(hash);
+        } else {
+          downloading[hash] = TransferProgress(
+            done: (ev.data['done'] as num?)?.toInt() ?? 0,
+            total: (ev.data['total'] as num?)?.toInt() ?? 0,
+          );
+        }
         notifyListeners();
       case 'session.error':
         lastSync = '会话错误（${ev.data['stage']}）：${ev.data['message']}';
@@ -305,10 +378,33 @@ class AppState extends ChangeNotifier {
       p,
     ];
     notifyListeners();
+    // 对端上线会改变"附件能不能下"，清单里的 online 要跟着刷新
+    reloadTransfers();
   }
 
-  /// 正在下载的 blob（hex → 进度文案），供卡片显示"下载中"
-  final Map<String, String> downloading = {};
+  /// 正在下载的 blob（hex → 进度），供卡片画进度条
+  final Map<String, TransferProgress> downloading = {};
+
+  /// 待下载清单（引擎按库里的引用反推，每次同步后刷新）
+  List<PendingBlob> pending = [];
+
+  int pendingCountFor(String spaceId) =>
+      pending.where((p) => p.spaceId == spaceId).length;
+
+  Future<void> reloadTransfers() async {
+    final engine = _engine;
+    if (engine == null) return;
+    try {
+      final r = await engine.call('transfer.list') as Map<String, dynamic>;
+      pending = (r['items'] as List? ?? const [])
+          .cast<Map<String, dynamic>>()
+          .map(PendingBlob.fromJson)
+          .toList();
+      notifyListeners();
+    } on EngineError {
+      // 只是辅助信息，拿不到就别打扰用户
+    }
+  }
 
   static const MethodChannel _platform = MethodChannel('cozylink/keepalive');
 
@@ -376,6 +472,7 @@ class AppState extends ChangeNotifier {
       ];
     }
     notifyListeners();
+    reloadTransfers();
   }
 
   /// 按 device_id 找当前可达地址；找不到说明源设备不在线
@@ -388,34 +485,75 @@ class AppState extends ChangeNotifier {
 
   /// 从源设备拉一个附件。返回给界面显示的结果文案。
   Future<String> fetchBlob(String spaceId, Message m) async {
-    final engine = _engine;
-    if (engine == null) return '引擎未就绪';
     final hash = m.blobHash;
     if (hash == null) return '不是附件';
+    return fetchByHash(spaceId, hash, m.origin, m.fileName);
+  }
 
-    final addr = addrFor(m.origin);
+  /// 按哈希下载（卡片、待下载清单共用一条路径）
+  Future<String> fetchByHash(
+    String spaceId,
+    String hash,
+    String origin,
+    String name,
+  ) async {
+    final engine = _engine;
+    if (engine == null) return '引擎未就绪';
+
+    final addr = addrFor(origin);
     if (addr == null) {
-      return '源设备不在线：文件只在 ${m.origin.substring(0, 6)}… 上，等它上线再试';
+      final who = origin.length >= 6 ? origin.substring(0, 6) : origin;
+      return '源设备不在线：文件只在 $who… 上，等它上线再试';
     }
 
-    downloading[hash] = '连接中…';
+    downloading[hash] = const TransferProgress(done: 0, total: 0);
     notifyListeners();
     try {
       final r = await engine.call('blob.fetch', {
         'addr': addr,
         'hash': hash,
-        'device_id': m.origin,
+        'device_id': origin,
       }) as Map<String, dynamic>;
       final bytes = (r['bytes'] as num?)?.toInt() ?? 0;
       await messages(spaceId, force: true);
-      return '已下载 ${(bytes / 1024 / 1024).toStringAsFixed(1)} MB';
+      lastSync = '已下载 ${_mb(bytes)}';
+      return lastSync;
     } on EngineError catch (e) {
       return '下载失败：${e.message}';
     } finally {
       downloading.remove(hash);
       notifyListeners();
+      reloadTransfers();
     }
   }
+
+  /// 本空间里源设备在线的附件，一次全下。串行，避免把源设备打满。
+  Future<String> downloadAll(String spaceId) async {
+    final targets =
+        pending.where((p) => p.spaceId == spaceId && p.online).toList();
+    if (targets.isEmpty) {
+      final offline =
+          pending.where((p) => p.spaceId == spaceId && !p.online).length;
+      return offline > 0 ? '源设备都不在线，$offline 个附件下不了' : '没有待下载的附件';
+    }
+
+    var ok = 0;
+    String? firstError;
+    for (final t in targets) {
+      final msg = await fetchByHash(spaceId, t.hash, t.origin, t.name);
+      if (msg.startsWith('已下载')) {
+        ok++;
+      } else {
+        firstError ??= '${t.name.isEmpty ? '附件' : t.name}：$msg';
+      }
+    }
+    if (ok == targets.length) return '已下载 $ok 个附件';
+    return '完成 $ok/${targets.length}，$firstError';
+  }
+
+  String _mb(int bytes) => bytes < 1024 * 1024
+      ? '${(bytes / 1024).toStringAsFixed(0)} KB'
+      : '${(bytes / 1024 / 1024).toStringAsFixed(1)} MB';
 
   int peerCountFor(String spaceId) =>
       peers.where((p) => p.shares(spaceId)).length;

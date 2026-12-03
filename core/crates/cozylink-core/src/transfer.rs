@@ -177,7 +177,13 @@ pub struct FetchResult {
     pub bytes: u64,
 }
 
-/// 客户端：向源设备拉取实体，落盘并校验
+/// 进度回调：`(已传字节, 总字节)`
+pub type ProgressFn<'a> = &'a mut dyn FnMut(u64, u64);
+
+/// 每传这么多块落一次位图。太小会把库写爆，太大则中断后白传。
+const PERSIST_EVERY: u64 = 16;
+
+/// 客户端：向源设备拉取实体，落盘并校验（不关心进度时用这个）
 pub async fn fetch_blob<S>(
     stream: &mut S,
     store: &Store,
@@ -185,6 +191,34 @@ pub async fn fetch_blob<S>(
     peer_device: &[u8],
     blobs_root: &Path,
     req: &pb::BlobFetch,
+) -> Result<FetchResult>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    fetch_blob_with(
+        stream,
+        store,
+        self_device,
+        peer_device,
+        blobs_root,
+        req,
+        &mut |_, _| {},
+    )
+    .await
+}
+
+/// 客户端：向源设备拉取实体，落盘并校验，边收边报进度。
+///
+/// 进度报的是**累计值**（含续传前已经拿到的块），所以 `done/total` 可以直接当比例用；
+/// 入口会先按位图算一次"已落实多少"再开始收，界面不会从 0 重新跳。
+pub async fn fetch_blob_with<S>(
+    stream: &mut S,
+    store: &Store,
+    self_device: &[u8],
+    peer_device: &[u8],
+    blobs_root: &Path,
+    req: &pb::BlobFetch,
+    on_progress: ProgressFn<'_>,
 ) -> Result<FetchResult>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -239,23 +273,59 @@ where
     };
 
     let mut received = 0u64;
-    loop {
-        match next(stream).await?.body {
-            Some(Body::BlobChunk(c)) => {
-                if get_bit(&bitmap, c.index) {
-                    continue; // 续传：已收到的块直接跳过
+    // 续传时已落实的字节也要算进总进度，否则界面从 0 开始跳
+    let already = (0..chunk_count(size))
+        .filter(|i| get_bit(&bitmap, *i))
+        .count() as u64
+        * chunk_size;
+    let already = already.min(size);
+    on_progress(already, size);
+
+    let mut since_persist = 0u64;
+    // 单块循环抽出来：中途失败（对端掉线、写盘错）也要把位图落库，
+    // 否则"断点续传"只对成功过的传输有效，等于没用
+    let outcome: Result<()> = async {
+        loop {
+            match next(stream).await?.body {
+                Some(Body::BlobChunk(c)) => {
+                    if get_bit(&bitmap, c.index) {
+                        continue; // 续传：已收到的块直接跳过
+                    }
+                    file.seek(std::io::SeekFrom::Start(c.index * chunk_size))
+                        .await?;
+                    file.write_all(&c.data).await?;
+                    set_bit(&mut bitmap, c.index);
+                    received += c.data.len() as u64;
+
+                    on_progress(already + received, size);
+                    since_persist += 1;
+                    if since_persist >= PERSIST_EVERY {
+                        since_persist = 0;
+                        let _ = store.put_transfer_state(
+                            &req.blob_hash, peer_device, "in", size, already + received,
+                            &bitmap, "active",
+                        );
+                    }
                 }
-                file.seek(std::io::SeekFrom::Start(c.index * chunk_size))
-                    .await?;
-                file.write_all(&c.data).await?;
-                set_bit(&mut bitmap, c.index);
-                received += c.data.len() as u64;
+                Some(Body::BlobDone(_)) => break,
+                Some(_) => return Err(Error::Codec("传输：期望数据块".into())),
+                None => return Err(Error::Codec("传输：对端提前断开".into())),
             }
-            Some(Body::BlobDone(_)) => break,
-            Some(_) => return Err(Error::Codec("传输：期望数据块".into())),
-            None => return Err(Error::Codec("传输：对端提前断开".into())),
         }
+        Ok(())
     }
+    .await;
+
+    if let Err(e) = outcome {
+        file.flush().await.ok();
+        drop(file);
+        // 记成 paused：位图留着，下次连上同一对端可以接着传
+        let _ = store.put_transfer_state(
+            &req.blob_hash, peer_device, "in", size, already + received, &bitmap, "paused",
+        );
+        return Err(e);
+    }
+
     file.flush().await?;
     drop(file);
 
@@ -464,9 +534,140 @@ mod tests {
         assert_eq!(cli.unwrap().bytes, CHUNK_SIZE as u64);
     }
 
+    /// 传到一半对端掉线：位图必须落库，下次接着传；否则"续传"只对成功过的有效
     #[tokio::test]
-    async fn corrupted_source_is_rejected() {
-        let dir = tmpdir("bad");
+    async fn interrupted_then_resumed() {
+        let dir = tmpdir("interrupt");
+        let size = CHUNK_SIZE * 8;
+        let src = dir.join("src.bin");
+        write_pattern(&src, size);
+        let hash = hash_file(&src).await.unwrap();
+
+        let store_a = Store::open_memory().unwrap();
+        let dev_a = [1u8; 8];
+        store_a
+            .upsert_blob(&hash, size as u64, "x", "src.bin", "original", 0, 0, "")
+            .unwrap();
+        store_a
+            .register_blob_source(&hash, &dev_a, &src, true)
+            .unwrap();
+
+        let store_b = Store::open_memory().unwrap();
+        let dev_b = [2u8; 8];
+        let dst_root = dir.join("blobs");
+        let req = fetch_req(hash.clone());
+
+        // 第一轮：对端只发 3 块就跑（`sa` 随任务结束一起 drop，连接才算断）
+        let (sa, mut sb) = tokio::io::duplex(1 << 22);
+        let want = hash.clone();
+        let data = std::fs::read(&src).unwrap();
+        let srv = async move {
+            let mut sa = sa;
+            let hash = want;
+            let _ = next(&mut sa).await?;
+            send(
+                &mut sa,
+                Body::BlobOffer(pb::BlobOffer {
+                    blob_hash: hash.clone(),
+                    size: size as u64,
+                    chunk_size: CHUNK_SIZE as u32,
+                    conns: 1,
+                }),
+            )
+            .await?;
+            let _ = next(&mut sa).await?;
+            let _ = next(&mut sa).await?;
+            for i in 0..3u64 {
+                let from = (i as usize) * CHUNK_SIZE;
+                send(
+                    &mut sa,
+                    Body::BlobChunk(pb::BlobChunk {
+                        blob_hash: hash.clone(),
+                        index: i,
+                        data: data[from..from + CHUNK_SIZE].to_vec(),
+                    }),
+                )
+                .await?;
+            }
+            Ok::<_, Error>(())
+        };
+        let (s, c) = tokio::join!(
+            srv,
+            fetch_blob(&mut sb, &store_b, &dev_b, &dev_a, &dst_root, &req)
+        );
+        s.unwrap();
+        assert!(c.is_err(), "对端半路断开，接收端必须是失败");
+
+        let bm = store_b
+            .get_transfer_bitmap(&hash, &dev_a, "in")
+            .unwrap()
+            .expect("中断后必须留下位图");
+        assert!(get_bit(&bm, 0) && get_bit(&bm, 2) && !get_bit(&bm, 3));
+        let t = &store_b.list_transfers().unwrap()[0];
+        assert_eq!(t.state, "paused");
+        assert_eq!(t.done, 3 * CHUNK_SIZE as u64);
+
+        // 第二轮：正常服务端，只应补剩下 5 块
+        let (mut sa, mut sb) = tokio::io::duplex(1 << 22);
+        let (srv, cli) = tokio::join!(
+            serve_after_fetch(&mut sa, &store_a, &dev_a, &req),
+            fetch_blob(&mut sb, &store_b, &dev_b, &dev_a, &dst_root, &req)
+        );
+        assert_eq!(srv.unwrap(), (size - 3 * CHUNK_SIZE) as u64);
+        assert_eq!(hash_file(&cli.unwrap().path).await.unwrap(), hash);
+        assert!(
+            store_b.list_transfers().unwrap().is_empty(),
+            "成功后要清掉传输记录"
+        );
+    }
+
+    /// 进度回调要报总量，且最后一次等于总字节
+    #[tokio::test]
+    async fn progress_reports_total() {
+        let dir = tmpdir("progress");
+        let size = CHUNK_SIZE * 3;
+        let src = dir.join("src.bin");
+        write_pattern(&src, size);
+        let hash = hash_file(&src).await.unwrap();
+
+        let store_a = Store::open_memory().unwrap();
+        let dev_a = [1u8; 8];
+        store_a
+            .upsert_blob(&hash, size as u64, "x", "src.bin", "original", 0, 0, "")
+            .unwrap();
+        store_a
+            .register_blob_source(&hash, &dev_a, &src, true)
+            .unwrap();
+
+        let store_b = Store::open_memory().unwrap();
+        let dst_root = dir.join("blobs");
+        let req = fetch_req(hash.clone());
+
+        let mut seen: Vec<(u64, u64)> = Vec::new();
+        let mut rec = |done: u64, total: u64| seen.push((done, total));
+        let (mut sa, mut sb) = tokio::io::duplex(1 << 22);
+        let (srv, cli) = tokio::join!(
+            serve_after_fetch(&mut sa, &store_a, &dev_a, &req),
+            fetch_blob_with(
+                &mut sb,
+                &store_b,
+                &[2u8; 8],
+                &dev_a,
+                &dst_root,
+                &req,
+                &mut rec,
+            )
+        );
+        srv.unwrap();
+        cli.unwrap();
+
+        assert!(!seen.is_empty());
+        assert!(seen.iter().all(|(_, t)| *t == size as u64));
+        assert_eq!(seen.last().unwrap().0, size as u64);
+    }
+
+    #[tokio::test]
+    async fn corrupted_source_is_rejected() {        let dir = tmpdir("bad");
         let size = CHUNK_SIZE * 2;
         let src = dir.join("src.bin");
         write_pattern(&src, size);

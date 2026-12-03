@@ -96,9 +96,11 @@ mod tests {
         let r = rx.blocking_recv().unwrap();
         assert_eq!(r["error"]["code"], "bad_request");
 
+        // transfer.list 已接入：空库里就是空清单
         engine.request(r#"{"method":"transfer.list","params":{}}"#.into());
         let r = rx.blocking_recv().unwrap();
-        assert_eq!(r["error"]["code"], "not_implemented");
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(r["result"]["pending"], 0);
 
         engine.request("{ not json".into());
         let r = rx.blocking_recv().unwrap();
@@ -192,8 +194,100 @@ mod tests {
         b.close();
     }
 
-    // ---------- 真实 C ABI 冒烟：模拟 Dart 那边的调用方式 ----------
+    /// 附件链路走引擎：待下载清单 → 进度事件 → 拉完清单清空
+    #[test]
+    fn transfer_list_and_progress() {
+        let (txa, mut rxa) = tokio::sync::mpsc::unbounded_channel();
+        let (txb, mut rxb) = tokio::sync::mpsc::unbounded_channel();
+        let a = Engine::open_with_sink_for_test(&serde_json::json!({ "db": tmp_db("blob-a") }), txa)
+            .unwrap();
+        let b = Engine::open_with_sink_for_test(&serde_json::json!({ "db": tmp_db("blob-b") }), txb)
+            .unwrap();
 
+        // A：建群、备一个 2MiB 的文件发出去、起监听
+        let sid = call(
+            &a,
+            &mut rxa,
+            serde_json::json!({"method":"space.add","params":{"code":"K7M9-XD4B","name":"家"}}),
+        )["result"]["space_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let dir = std::env::temp_dir().join(format!("czl-blob-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("payload.bin");
+        std::fs::write(&file, vec![7u8; 2 * 1024 * 1024]).unwrap();
+
+        let sent = call(
+            &a,
+            &mut rxa,
+            serde_json::json!({"method":"message.sendMedia","params":{
+                "space":sid, "path":file.display().to_string(), "name":"payload.bin"
+            }}),
+        );
+        assert_eq!(sent["ok"], true, "{sent}");
+        let hash = sent["result"]["blob_hash"].as_str().unwrap().to_string();
+
+        let port = call(
+            &a,
+            &mut rxa,
+            serde_json::json!({"method":"engine.start","params":{"port":0}}),
+        )["result"]["port"]
+            .as_u64()
+            .unwrap();
+
+        // B：同码进群 → 同步拿引用
+        call(
+            &b,
+            &mut rxb,
+            serde_json::json!({"method":"space.add","params":{"code":"K7M9-XD4B"}}),
+        );
+        let sync = call(
+            &b,
+            &mut rxb,
+            serde_json::json!({"method":"peer.sync","params":{"addr":format!("127.0.0.1:{port}")}}),
+        );
+        assert_eq!(sync["ok"], true, "{sync}");
+
+        // 清单里应有 1 条，且因为测试环境没有 mDNS，源设备显示为不在线
+        let list = call(&b, &mut rxb, serde_json::json!({"method":"transfer.list","params":{}}));
+        assert_eq!(list["result"]["pending"], 1, "{list}");
+        let item = &list["result"]["items"][0];
+        assert_eq!(item["hash"], hash.as_str());
+        assert_eq!(item["name"], "payload.bin");
+        assert_eq!(item["online"], false);
+
+        // 拉附件：期间必须收到进度事件
+        let id = b.request(
+            serde_json::json!({"method":"blob.fetch","params":{
+                "addr":format!("127.0.0.1:{port}"), "hash":hash
+            }})
+            .to_string(),
+        );
+        let mut progress = 0;
+        let reply = loop {
+            let v = rxb.blocking_recv().expect("引擎线程退出");
+            if v["type"] == "event" && v["kind"] == "transfer.progress" {
+                progress += 1;
+            }
+            if v["type"] == "reply" && v["id"] == id {
+                break v;
+            }
+        };
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["result"]["bytes"], 2 * 1024 * 1024);
+        assert!(progress > 0, "下载过程中必须有 transfer.progress");
+
+        // 到手后清单应清空
+        let list = call(&b, &mut rxb, serde_json::json!({"method":"transfer.list","params":{}}));
+        assert_eq!(list["result"]["pending"], 0, "{list}");
+
+        a.close();
+        b.close();
+    }
+
+    // ---------- 真实 C ABI 冒烟：模拟 Dart 那边的调用方式 ----------
     static COLLECTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
     static WAKE: Mutex<Option<std_mpsc::Sender<String>>> = Mutex::new(None);
 

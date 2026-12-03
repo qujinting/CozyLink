@@ -50,6 +50,8 @@ Flutter 3.50 UI（dart:ffi，无 codegen）｜ Rust 1.100 核心（cdylib + 手�
   桌面端发文件 / 按哈希回源拉取，也是附件链路的测试工具
 - 手机端可发文件：`message.sendMedia` + 系统文件选择器（MethodChannel `pickFile`）
 - 手动同步会记住对端地址（`_rememberPeer`），同步完立刻能下载附件
+- 传输可见：`transfer.progress`（200ms 限流）+ 卡片进度条 + 会话页「下载全部」按待下载计数打角标；
+  中断的传输在清单里显示"可续传"，点「继续」接着传
 - `app/lib/native.dart` dart:ffi 绑定：请求返回 Future、事件走 Stream；`tool/ffi_smoke.dart` 无窗口跑通全链路
 - Android 侧：`MainActivity`（MulticastLock / 应用目录 / 保活开关）+ `KeepAliveService`（前台服务 + partial WakeLock）
 - 首页「手填地址同步」：mDNS 不通时直接连 `IP:端口`（`peer.sync`），已用它跑通 **安卓 ↔ Windows 真实跨平台同步**
@@ -57,14 +59,18 @@ Flutter 3.50 UI（dart:ffi，无 codegen）｜ Rust 1.100 核心（cdylib + 手�
   输码进群（Argon2id）、发消息与时间线渲染、切后台起前台服务 + `PARTIAL_WAKE_LOCK`、回前台自动释放
 
 **未做**
-- 附件：收发双向可用。`blob.fetch{addr,hash,device_id?}`（`SessionMode::Blob` 专用连接）；
-  卡片显示 已下载 / 下载中 / 仅存于源设备；`transfer.list` 仍未实现
+- 附件：收发双向可用，进度可见。`blob.fetch{addr,hash,device_id?}` 走 `SessionMode::Blob` 专用连接；
+  传输中按 200ms 限流发 `transfer.progress`，卡片显示百分比进度条；
+  `transfer.list` 给出"有引用但本机没实体"的清单（含断点续传位置与源设备是否在线），
+  会话页可一键「下载全部」（串行，只下源在线的）
 - 主动长连接（`peer.sync` 是一次性的；实时推送只发生在对端连入时）
 - 实时阶段传附件（现在实时阶段只跑事件帧，附件要另起会话）
 - 真机 mDNS 联调（模拟器在 NAT 后测不了；已用「手填地址」跑通跨平台同步作为替代验证）
 - 二维码、托盘、安装包
+- 安卓 APK 未随本轮 Rust 改动重编（`.so` 是构建产物，不跟着提交）
 
-**测试**：47 passing（Rust），`cargo build` 与 `flutter analyze` 均零 warning。
+**测试**：50 passing（Rust），`cargo build` 与 `flutter analyze` 均零 warning；
+`dart run tool/ffi_smoke.dart` 含一段两台引擎直连的附件链路冒烟（清单 → 进度事件 → 清空）。
 
 ## 5. 怎么跑
 
@@ -135,6 +141,15 @@ adb install -r app/build/app/outputs/flutter-apk/app-debug.apk
     "下载失败：数据格式错误：源文件已不存在："。已加 `Error::Rejected`（Display 就是原话）。
 22. **安卓上没有 Rust 日志**。Rust 的 `eprintln!` 不会进 logcat（未接 `android_logger`），排查引擎问题要靠
     返回值/事件；接日志是待办。
+23. **驱动循环不能被 `await` 占住**。引擎是单线程 + `LocalSet`，`dispatch` 里直接 await 一个长任务（比如
+    传 200MB 附件）时，`msg_tx` 里堆着的进度事件一个都发不出去，界面要等传完才一次全收到。长任务一律
+    `spawn_local`，用一份 owned 快照（`NetEnv`）脱离 `State`，应答也从 `msg_tx` 回。现在 `blob.fetch` 这么走，
+    新增网络长任务照抄。
+24. **`.ps1` 里的中文必须带 BOM**。Windows PowerShell 5.1 把无 BOM 的 UTF-8 当 ANSI 读，`'debug'` 都能解析成
+    乱码然后报"字符串缺少终止符"。另外原生命令（cargo）往 stderr 写进度，配合 `$ErrorActionPreference='Stop'`
+    会被当成异常，要临时放开并只认 `$LASTEXITCODE`。
+25. **断点续传必须中途落位图**。只在成功时写 `transfer` 表等于没有续传：断线那条路径根本走不到落库。
+    现在每 16 块落一次 `active`，出错落 `paused`，成功才 `clear_transfer`。
 
 ## 7. 协议速查（改协议前必看）
 
@@ -146,7 +161,9 @@ adb install -r app/build/app/outputs/flutter-apk/app-debug.apk
 - 发现：`_cozylink._tcp.local.`，TXT `did/nm/pf/sp`，**不含码**；连接用 `did` pin 证书（`PeerPin::DeviceId`），spaces 最多 8 个
 - 实时：`sync::*_session` 之后接 `live::run`；读必须独立任务（select 取消会截断帧）；`Ping` 20s / 空闲 75s 判死
 - 引擎方法：`engine.start{port}` / `engine.stop` / `engine.status` / `space.*` / `message.*` /
-  `peer.list` / `peer.sync{addr,device_id?}` / `sync.now`；事件 `peer.up|down`、`sync.done`、`message.new`、`session.error`
+  `peer.list` / `peer.sync{addr,device_id?}` / `sync.now` / `blob.fetch{addr,hash,device_id?}` /
+  `transfer.list`；事件 `peer.up|down`、`sync.done`、`message.new`、`session.error`、
+  `transfer.progress{hash,done,total,state}`
 - 每个网络会话**另开一条 Store 连接**（WAL + busy_timeout），共用会锁死 UI 请求
 - FFI：`czl_open(config)` → `czl_set_event_cb` → `czl_request(json)` 返回 id → 回调拿
   `{"type":"reply","id":N,"ok":..}`；事件 `{"type":"event","kind":..}`；头文件在 `core/crates/cozylink-ffi/include/`
@@ -157,10 +174,10 @@ adb install -r app/build/app/outputs/flutter-apk/app-debug.apk
 
 ## 8. 待办（优先级）
 
-1. **P0 Android 打通**：装 SDK/NDK，`scripts/build-native.sh android`，真机验证 mDNS 与保活
-2. **P1 附件下载接进引擎**：`blob.fetch` / `transfer.list`
-3. **P1 传输独立数据连接**：附件与控制帧共用一条 TLS 连接，大文件期间消息会排队
-4. P1 媒体消息投影、二维码、实时阶段内传附件
+1. **P0 真机联调**：安卓已跑通模拟器，缺真机验证 mDNS（模拟器在 NAT 后测不了）
+2. **P1 传输独立数据连接**：附件与控制帧共用一条 TLS 连接，大文件期间消息会排队
+3. **P1 安卓日志**：接 `android_logger`，否则引擎问题只能靠返回值猜
+4. P1 媒体消息投影（缩略图）、二维码、实时阶段内传附件
 5. P2 离线包导出导入、托盘驻留
 
 ## 9. 变更日志（只追加，一行一条）
@@ -169,9 +186,7 @@ adb install -r app/build/app/outputs/flutter-apk/app-debug.apk
 - 2026-11-29 邀请码模型定稿（v0.5）；产出 `protos/cozylink.proto`、`core/migrations/0001_init.sql`
 - 2026-12-02 M0 协议层跑通：framing / TLS pin / 段摘要同步 / CLI 七命令，25 tests
 - 2026-12-02 新建本文件，确立"改完即更新"规则
-- 2026-12-02 附件双向：手机选文件发送 + 电脑 fetch-blob 回拉，8 MiB 两个方向 sha256 一致
-- 2026-12-02 附件端到端：CLI 发 8MB → 安卓卡片 → 下载 → 字节与 sha256 一致；错误分支文案修正
-- 2026-12-02 附件回源接进引擎：`SessionMode.Blob` 专用连接 + `blob.fetch`，47 tests
+- 2026-12-02 附件端到端：CLI 发 8MB → 安卓卡片 → 下载 → 字节与 sha256 一致；错误分支文案修正- 2026-12-02 附件回源接进引擎：`SessionMode.Blob` 专用连接 + `blob.fetch`，47 tests
 - 2026-12-02 跨平台同步跑通：安卓手填地址 → 宿主机 CLI，双向各 1 条，段分隔正常
 - 2026-12-02 安卓打通：rustls 换 ring 后端、三 ABI .so、APK 装进 API 37 模拟器验证进群/发消息/保活
 - 2026-12-02 Flutter 壳：dart:ffi 绑定 + 首页/会话页 + 输码进群；Android 前台服务保活（MulticastLock/WakeLock）；Windows 可构建
@@ -181,6 +196,7 @@ adb install -r app/build/app/outputs/flutter-apk/app-debug.apk
 - 2026-12-02 mDNS 发现跑通：广播 + 浏览 + `--addr` 免填，`discover`/`find` 两命令，35 tests
 - 2026-12-02 附件传输跑通：单源 256KiB 分块 + 位图续传 + 校验，demo 8MiB 92MiB/s，29 tests
 - 2026-12-02 建仓推送 `main`：README / LICENSE(Apache-2.0) / .gitignore / .gitattributes；`target/`、`*.db`、`.workbuddy/` 已忽略
+- 2026-12-03 传输可见：`transfer.list` 待下载清单 + `transfer.progress` 进度事件 + 卡片进度条；长任务后台化；断点续传真的落位图，50 tests
 
 ## 10. 维护规则
 

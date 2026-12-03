@@ -70,6 +70,18 @@ pub struct MediaRef {
     pub size: u64,
 }
 
+/// 传输记录：同一 blob + 对端 + 方向只有一条，中断了就靠它续传
+#[derive(Debug, Clone)]
+pub struct TransferRow {
+    pub blob_hash: Vec<u8>,
+    pub peer_device: Vec<u8>,
+    pub direction: String,
+    pub total: u64,
+    pub done: u64,
+    pub state: String,
+    pub updated_at: i64,
+}
+
 fn row_to_event(r: &rusqlite::Row<'_>) -> rusqlite::Result<Event> {
     let parents_csv: String = r.get(6)?;
     let parents = if parents_csv.is_empty() {
@@ -596,6 +608,28 @@ impl Store {
             params![hash, peer, direction],
         )?;
         Ok(())
+    }
+
+    /// 最近有动静的传输记录（含已中断的，用来在界面上提供"继续"）
+    pub fn list_transfers(&self) -> Result<Vec<TransferRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT blob_hash, peer_device, direction, total_bytes, done_bytes, state, updated_at
+             FROM transfer ORDER BY updated_at DESC LIMIT 200",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(TransferRow {
+                    blob_hash: r.get(0)?,
+                    peer_device: r.get(1)?,
+                    direction: r.get(2)?,
+                    total: r.get::<_, i64>(3)? as u64,
+                    done: r.get::<_, i64>(4)? as u64,
+                    state: r.get(5)?,
+                    updated_at: r.get(6)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
     }
 
     // ------------------------------------------------------------ 设置

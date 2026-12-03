@@ -48,7 +48,15 @@ String libraryName() {
   return 'libcozylink_ffi.so';
 }
 
-DynamicLibrary _openLib() => DynamicLibrary.open(libraryName());
+/// 打开动态库：`CZL_DLL` 存在就用它（开发时指到 `core/target/<mode>` 下的产物，
+/// 免去把 DLL 拷来拷去），否则按平台默认名搜索。
+DynamicLibrary _openLib() {
+  final override = Platform.environment['CZL_DLL'];
+  if (override != null && override.trim().isNotEmpty) {
+    return DynamicLibrary.open(override.trim());
+  }
+  return DynamicLibrary.open(libraryName());
+}
 
 final class NativeApi {
   NativeApi._(this._lib);

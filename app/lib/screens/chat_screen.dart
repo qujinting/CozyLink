@@ -115,6 +115,22 @@ class _ChatScreenState extends State<ChatScreen> {
           ],
         ),
         actions: [
+          // 待下载计数：告诉用户"这个群里还有东西没拿到"，而不是让他自己翻
+          IconButton(
+            tooltip: '下载全部待收附件',
+            onPressed: () async {
+              final msg = await widget.state.downloadAll(widget.space.id);
+              await _load();
+              if (!context.mounted) return;
+              ScaffoldMessenger.of(context)
+                  .showSnackBar(SnackBar(content: Text(msg)));
+            },
+            icon: Badge(
+              isLabelVisible: widget.state.pendingCountFor(widget.space.id) > 0,
+              label: Text('${widget.state.pendingCountFor(widget.space.id)}'),
+              child: const Icon(Icons.download_for_offline_outlined),
+            ),
+          ),
           IconButton(
             tooltip: '同步',
             onPressed: () async {
@@ -267,14 +283,25 @@ class _Bubble extends StatelessWidget {
   /// "源设备不在线" —— 用户看到一条文件消息却打不开时，得知道为什么。
   Widget _attachment(BuildContext context, ThemeData theme, Color fg) {
     final hash = message.blobHash!;
-    final pending = state.downloading[hash];
+    final progress = state.downloading[hash];
     final have = message.localPath != null;
+    final pending = progress != null;
+    // 断点续传的起点来自待下载清单（transfer.list），卡片本身不查库
+    PendingBlob? resume;
+    for (final p in state.pending) {
+      if (p.hash == hash) {
+        resume = p;
+        break;
+      }
+    }
 
     final String status;
     if (have) {
       status = '已下载';
-    } else if (pending != null) {
-      status = pending;
+    } else if (pending) {
+      status = progress.label;
+    } else if (resume != null && resume.resumable) {
+      status = '已传 ${(resume.done / (resume.total == 0 ? 1 : resume.total) * 100).floor()}%，可续传';
     } else {
       status = mine ? '在你本机' : '仅存于源设备';
     }
@@ -313,6 +340,22 @@ class _Bubble extends StatelessWidget {
             ),
           ],
         ),
+        // 要能看到"真的在动"，否则大文件传输期间界面和卡死没区别
+        if (pending && progress.total > 0)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: SizedBox(
+              width: 220,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(3),
+                child: LinearProgressIndicator(
+                  value: progress.fraction,
+                  minHeight: 4,
+                  backgroundColor: fg.withValues(alpha: 0.15),
+                ),
+              ),
+            ),
+          ),
         if (!have && !mine)
           Padding(
             padding: const EdgeInsets.only(top: 4),
@@ -320,7 +363,7 @@ class _Bubble extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 TextButton(
-                  onPressed: pending != null
+                  onPressed: pending
                       ? null
                       : () async {
                           final msg = await state.fetchBlob(spaceId, message);
@@ -333,9 +376,9 @@ class _Bubble extends StatelessWidget {
                     minimumSize: const Size(0, 32),
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
-                  child: const Text('下载'),
+                  child: Text(resume != null && resume.resumable ? '继续' : '下载'),
                 ),
-                if (pending != null)
+                if (pending)
                   const SizedBox(
                     width: 14,
                     height: 14,

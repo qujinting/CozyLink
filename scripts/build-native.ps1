@@ -1,4 +1,4 @@
-# 编译 Rust 引擎（Windows 桌面）。
+﻿# 编译 Rust 引擎（Windows 桌面）。
 #
 #   .\scripts\build-native.ps1            # release
 #   .\scripts\build-native.ps1 debug      # debug
@@ -25,10 +25,19 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
 }
 
 if ($Mode -eq 'debug') {
-    cargo build --manifest-path (Join-Path $Core 'Cargo.toml') -p cozylink-ffi
+    $argsList = @('build', '--manifest-path', (Join-Path $Core 'Cargo.toml'), '-p', 'cozylink-ffi')
 } else {
-    cargo build --release --manifest-path (Join-Path $Core 'Cargo.toml') -p cozylink-ffi
+    $argsList = @('build', '--release', '--manifest-path', (Join-Path $Core 'Cargo.toml'), '-p', 'cozylink-ffi')
 }
+
+# cargo 把进度写到 stderr，配合 $ErrorActionPreference='Stop' 会被当成异常；
+# 原生命令只认退出码，所以这段单独放开
+$prev = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+& cargo @argsList 2>&1 | ForEach-Object { "$_" }
+$code = $LASTEXITCODE
+$ErrorActionPreference = $prev
+if ($code -ne 0) { throw "cargo 构建失败（退出码 $code）" }
 
 $out = Join-Path $Core "target\$Mode\cozylink_ffi.dll"
 if (-not (Test-Path $out)) { throw "构建完成但没找到 $out" }

@@ -215,12 +215,26 @@ fn driver(
                     let Some(msg) = msg else { break };
                     match msg {
                         Inbound::Request { id, raw } => {
-                            let (ok, payload) = dispatch(&mut state, &raw).await;
-                            let reply = match ok {
-                                true => json!({"v":1,"type":"reply","id":id,"ok":true,"result":payload}),
-                                false => json!({"v":1,"type":"reply","id":id,"ok":false,"error":payload}),
-                            };
-                            sink.borrow().emit(&reply);
+                            // 长任务（比如按哈希拉附件）不能在这里 await：
+                            // 驱动循环是单线程的，一旦被占住，传输进度事件根本送不出去，
+                            // 界面要等下载结束才一次全收到，等于没有进度。
+                            match spawn_if_long(&mut state, id, &raw) {
+                                Handled::Deferred => {}
+                                Handled::Reject(e) => {
+                                    sink.borrow().emit(&json!({
+                                        "v":1,"type":"reply","id":id,"ok":false,
+                                        "error": e.into_json()
+                                    }));
+                                }
+                                Handled::Sync => {
+                                    let (ok, payload) = dispatch(&mut state, &raw).await;
+                                    let reply = match ok {
+                                        true => json!({"v":1,"type":"reply","id":id,"ok":true,"result":payload}),
+                                        false => json!({"v":1,"type":"reply","id":id,"ok":false,"error":payload}),
+                                    };
+                                    sink.borrow().emit(&reply);
+                                }
+                            }
                         }
                         Inbound::SetSink(s) => { *sink.borrow_mut() = s; }
                         Inbound::Close => break,
@@ -283,43 +297,131 @@ fn peer_json(p: &Peer) -> Value {
 
 // ---------------------------------------------------------------- 网络
 
-/// 连到持有实体的对端，按哈希拉一个附件到本地 `blobs/`。
-async fn blob_fetch_peer(
-    state: &mut State,
+/// 跑长任务所需的一份"快照"：全部是 owned 值，任务里不再碰 `State`。
+///
+/// 之所以要这个：`State` 里有 `Service`（非 Sync，且带 `&mut` 语义），
+/// 后台任务借不了它；而驱动循环又不能陪着等——两边只能靠这份拷贝解耦。
+#[derive(Clone)]
+struct NetEnv {
+    db_path: String,
+    seed: [u8; 32],
+    device_id: Vec<u8>,
+    home: [u8; 8],
+    name: String,
+    spaces: Vec<DerivedSpace>,
+}
+
+impl State {
+    fn net_env(&self) -> NetEnv {
+        NetEnv {
+            db_path: self.db_path.clone(),
+            seed: self.svc.identity.device.seed(),
+            device_id: self.svc.device_id().to_vec(),
+            home: self.svc.home_id(),
+            name: self.name.clone(),
+            spaces: self
+                .svc
+                .spaces()
+                .iter()
+                .filter_map(|v| self.svc.space(&v.id).cloned())
+                .collect(),
+        }
+    }
+}
+
+/// 请求是否已交给后台任务
+enum Handled {
+    /// 已在后台跑，应答稍后从事件通道回来
+    Deferred,
+    /// 不是长任务，走普通 dispatch
+    Sync,
+    /// 参数就不对，直接回错误（不必开连接）
+    Reject(ApiError),
+}
+
+/// `blob.fetch` 是唯一的长任务入口（要联网、可能传几百 MB）。
+///
+/// 校验参数放在主线程做：非法请求立刻回错，用户不用等一个超时。
+fn spawn_if_long(state: &mut State, id: u64, raw: &str) -> Handled {
+    let Ok(req) = serde_json::from_str::<Value>(raw) else {
+        return Handled::Sync; // 交给 dispatch 报"不是合法 JSON"
+    };
+    if req.get("method").and_then(Value::as_str) != Some("blob.fetch") {
+        return Handled::Sync;
+    }
+    let p = req.get("params").cloned().unwrap_or(Value::Null);
+    let parsed = parse_blob_fetch(&p);
+    let (addr, pin, hash) = match parsed {
+        Ok(v) => v,
+        Err(e) => return Handled::Reject(e),
+    };
+
+    let env = state.net_env();
+    let tx = state.msg_tx.clone();
+    tokio::task::spawn_local(async move {
+        let (ok, payload) = match blob_fetch_net(&env, &addr, pin, hash, &tx).await {
+            Ok(v) => (true, v),
+            Err(e) => (false, e.into_json()),
+        };
+        let _ = tx.send(match ok {
+            true => json!({"v":1,"type":"reply","id":id,"ok":true,"result":payload}),
+            false => json!({"v":1,"type":"reply","id":id,"ok":false,"error":payload}),
+        });
+    });
+    Handled::Deferred
+}
+
+fn parse_blob_fetch(p: &Value) -> std::result::Result<(String, PeerPin, Vec<u8>), ApiError> {
+    let addr = str_param(p, "addr")?.to_string();
+    let hash = hex::decode(str_param(p, "hash")?.trim())
+        .map_err(|_| ApiError::new("bad_request", "hash 应为 hex"))?;
+    let pin = match p.get("device_id").and_then(Value::as_str) {
+        Some(h) => {
+            let bytes =
+                hex::decode(h).map_err(|_| ApiError::new("bad_request", "device_id 应为 hex"))?;
+            let id: [u8; 8] = bytes
+                .try_into()
+                .map_err(|_| ApiError::new("bad_request", "device_id 需 8 字节"))?;
+            PeerPin::DeviceId(id)
+        }
+        // 手填地址时本来不知道指纹；内容靠 BLAKE3 校验，来源靠 space_key 才能解开
+        None => PeerPin::InsecureAny,
+    };
+    Ok((addr, pin, hash))
+}
+
+/// 连到持有实体的对端，按哈希拉一个附件到本地 `blobs/`，边传边报进度。
+async fn blob_fetch_net(
+    env: &NetEnv,
     addr: &str,
     pin: PeerPin,
     hash: Vec<u8>,
+    tx: &mpsc::UnboundedSender<Value>,
 ) -> std::result::Result<Value, ApiError> {
-    let tls = TlsIdentity::from_seed(&state.svc.identity.device.seed())
-        .map_err(|e| ApiError::new("crypto", format!("{e}")))?;
+    let tls =
+        TlsIdentity::from_seed(&env.seed).map_err(|e| ApiError::new("crypto", format!("{e}")))?;
     let cfg = tls
         .client_config(pin)
         .map_err(|e| ApiError::new("crypto", format!("{e}")))?;
-
-    let spaces: Vec<DerivedSpace> = state
-        .svc
-        .spaces()
-        .iter()
-        .filter_map(|v| state.svc.space(&v.id).cloned())
-        .collect();
 
     let mut stream = transport::connect(addr, cfg)
         .await
         .map_err(|e| ApiError::new("net", format!("连接 {addr} 失败：{e}")))?;
 
     // 独立连接：附件传输可能很久，不能借用 UI 的库连接
-    let mut store = Store::open(&state.db_path).map_err(|e| ApiError::new("db", format!("{e}")))?;
-    let blobs_root = std::path::Path::new(&state.db_path)
+    let mut store =
+        Store::open(&env.db_path).map_err(|e| ApiError::new("db", format!("{e}")))?;
+    let blobs_root = std::path::Path::new(&env.db_path)
         .parent()
         .map(|d| d.join("blobs"))
         .unwrap_or_else(|| std::path::PathBuf::from("blobs"));
 
     let ctx = Ctx {
         store: &mut store,
-        spaces,
-        device_id: state.svc.device_id().to_vec(),
-        home_id: state.svc.home_id().to_vec(),
-        device_name: state.name.clone(),
+        spaces: env.spaces.clone(),
+        device_id: env.device_id.clone(),
+        home_id: env.home.to_vec(),
+        device_name: env.name.clone(),
         platform: 1,
         blobs_root: Some(blobs_root.clone()),
         wanted_blobs: Vec::new(),
@@ -335,16 +437,47 @@ async fn blob_fetch_peer(
         space_id: Vec::new(),
     };
 
-    let res = cozylink_core::transfer::fetch_blob(
+    // 进度限流：每 200ms 最多一条事件。256KiB 一块在局域网里几十毫秒就到，
+    // 不限流会把事件通道打满，UI 反而卡
+    let hash_hex = hex::encode(&req.blob_hash);
+    let mut last_emit = std::time::Instant::now()
+        .checked_sub(std::time::Duration::from_secs(1))
+        .unwrap_or_else(std::time::Instant::now);
+    let tx2 = tx.clone();
+    let mut on_progress = move |done: u64, total: u64| {
+        let now = std::time::Instant::now();
+        if done < total && now.duration_since(last_emit).as_millis() < 200 {
+            return;
+        }
+        last_emit = now;
+        let _ = tx2.send(json!({
+            "v":1,"type":"event","kind":"transfer.progress",
+            "data":{"hash":hash_hex,"done":done,"total":total,"state":"active"}
+        }));
+    };
+
+    let res = cozylink_core::transfer::fetch_blob_with(
         &mut stream,
         ctx.store,
         &ctx.device_id,
         &peer.device_id,
         &blobs_root,
         &req,
+        &mut on_progress,
     )
-    .await
-    .map_err(|e| ApiError::new("transfer", format!("{e}")))?;
+    .await;
+
+    let res = match res {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = tx.send(json!({
+                "v":1,"type":"event","kind":"transfer.progress",
+                "data":{"hash":hex::encode(&req.blob_hash),"done":0,"total":0,
+                        "state":"failed","message":format!("{e}")}
+            }));
+            return Err(ApiError::new("transfer", format!("{e}")));
+        }
+    };
 
     Ok(json!({
         "path": res.path.display().to_string(),
@@ -726,31 +859,70 @@ async fn call(state: &mut State, method: &str, p: &Value) -> ApiResult {
             }))
         }
 
-        // 从指定对端按内容哈希拉一个附件。必须连到"持有实体"的设备，
-        // 这是产品的硬约束：附件不复制、只回源。
-        "blob.fetch" => {
-            let addr = str_param(p, "addr")?.to_string();
-            let hash_hex = str_param(p, "hash")?;
-            let hash = hex::decode(hash_hex.trim())
-                .map_err(|_| ApiError::new("bad_request", "hash 应为 hex"))?;
-            let pin = match p.get("device_id").and_then(Value::as_str) {
-                Some(h) => {
-                    let bytes = hex::decode(h)
-                        .map_err(|_| ApiError::new("bad_request", "device_id 应为 hex"))?;
-                    let id: [u8; 8] = bytes
-                        .try_into()
-                        .map_err(|_| ApiError::new("bad_request", "device_id 需 8 字节"))?;
-                    PeerPin::DeviceId(id)
-                }
-                None => PeerPin::InsecureAny,
-            };
-            blob_fetch_peer(state, &addr, pin, hash).await
-        }
+        // blob.fetch 不在这里：它是长任务，由 `spawn_if_long` 交给后台跑
 
-        "transfer.list" => Err(ApiError::new(
-            "not_implemented",
-            format!("{method} 尚未接入引擎"),
-        )),
+        // 传输队列：库里所有"有引用但本机没有实体"的附件 + 中断过的续传点。
+        // 界面上这就是"待下载"清单，按来源设备在不在线决定能不能点。
+        "transfer.list" => {
+            let mut resumed: HashMap<Vec<u8>, (u64, u64, String)> = HashMap::new();
+            for t in state
+                .svc
+                .store()
+                .list_transfers()
+                .map_err(|e| ApiError::new("db", format!("{e}")))?
+            {
+                if t.direction == "in" {
+                    resumed.insert(t.blob_hash, (t.done, t.total, t.state));
+                }
+            }
+
+            let mut seen: Vec<Vec<u8>> = Vec::new();
+            let mut items: Vec<Value> = Vec::new();
+            for sp in state.svc.spaces() {
+                let refs = state
+                    .svc
+                    .store()
+                    .media_messages(&sp.id)
+                    .map_err(|e| ApiError::new("db", format!("{e}")))?;
+                for m in refs {
+                    if seen.iter().any(|h| h[..] == m.blob_hash[..]) {
+                        continue;
+                    }
+                    if state
+                        .svc
+                        .local_path_any(&m.blob_hash)
+                        .ok()
+                        .flatten()
+                        .is_some()
+                    {
+                        continue; // 已经在本机
+                    }
+                    seen.push(m.blob_hash.clone());
+
+                    let (done, total, st) = resumed
+                        .get(&m.blob_hash)
+                        .cloned()
+                        .unwrap_or((0, m.size, "queued".to_string()));
+                    // 源设备在线 = 现在点就能下
+                    let online = <[u8; 8]>::try_from(m.origin_device.as_slice())
+                        .ok()
+                        .is_some_and(|id| state.peers.contains_key(&id));
+
+                    items.push(json!({
+                        "space_id": hex::encode(&sp.id),
+                        "hash": hex::encode(&m.blob_hash),
+                        "name": m.file_name,
+                        "size": m.size,
+                        "origin": hex::encode(&m.origin_device),
+                        "online": online,
+                        "done": done,
+                        "total": total,
+                        "state": st,
+                    }));
+                }
+            }
+            Ok(json!({ "items": items, "pending": items.len() }))
+        }
 
         other => Err(ApiError::new(
             "unknown_method",
