@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'controller.dart';
 import 'screens/home_screen.dart';
+import 'theme.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -36,17 +37,8 @@ class _CozyLinkAppState extends State<CozyLinkApp> {
     return MaterialApp(
       title: '小窝互联',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        useMaterial3: true,
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF3F6F5B)),
-      ),
-      darkTheme: ThemeData(
-        useMaterial3: true,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF3F6F5B),
-          brightness: Brightness.dark,
-        ),
-      ),
+      theme: cozyLight(),
+      darkTheme: cozyDark(),
       home: ListenableBuilder(
         listenable: _state,
         builder: (context, _) => HomeScreen(state: _state),

@@ -52,6 +52,10 @@ Flutter 3.50 UI（dart:ffi，无 codegen）｜ Rust 1.100 核心（cdylib + 手�
 - 手动同步会记住对端地址（`_rememberPeer`），同步完立刻能下载附件
 - 传输可见：`transfer.progress`（200ms 限流）+ 卡片进度条 + 会话页「下载全部」按待下载计数打角标；
   中断的传输在清单里显示"可续传"，点「继续」接着传
+- 界面令牌：`app/lib/theme.dart` 照 `docs/ui/tokens.css` 落 `CozyTokens`（ThemeExtension，浅/深各一套）+
+  `cozyLight()/cozyDark()`；`mono()`/`serif()`/`label()` 三个文本助手。业务代码只准用语义色，
+  别再写死 `Color(0x…)`。已对齐：纸底、对方白卡 1px 边、气泡单侧压平、状态色（已下载 moss /
+  在传 amber / 离线 slate）、FAB 实心苔绿、SnackBar 胶囊深墨底
 - 日志：`cozylink_core::logging` 统一装配（安卓进 logcat，tag `CozyLink`；桌面进 stderr）。
   引擎/同步/传输/发现关键路径都有埋点，`czl_open` 装 panic hook；级别可被 config 的 `log` 字段或
   `CZL_LOG` 环境变量（CLI）覆盖
@@ -186,6 +190,9 @@ adb install -r app/build/app/outputs/flutter-apk/app-debug.apk
     否则搜一个 `%` 会把整个空间捞出来。
 31. **列表"打开就贴底"不能只 jumpTo 一次**。缩略图是异步解码的，图片一到位列表高度就变，原来那次
     贴底会被顶回去，用户看到的是几屏之前的消息。`_pinToBottom()` 在 0/120/400/900ms 各补一次。
+32. **`fontFamilyFallback` 里写不存在的字体不会报错，只会静默退化**。设计稿标题是衬线（宋体系），
+    但安卓模拟器上 `fc-list | grep serif` 是 0 条 —— 空间名最终仍是黑体。要真上衬线得自带字体文件
+    （多几 MB），当前决定：桌面走系统宋体、安卓退化黑体，不为标题体积买单。
 
 ## 7. 协议速查（改协议前必看）
 
@@ -259,6 +266,7 @@ B 是语义层改动，搜索/上下文/未读都要按它索引，越晚越贵�
 - 2026-12-06 blurhash 占位：源离线时显示模糊预览（4×3 分量，Dart 手写解码器 + 冒烟往返自检）；老库自动补列；59 tests
 - 2026-12-06 全文搜索（FTS trigram + LIKE 兜底，含文件名）+ 会话页搜索态与上下文弹窗；CLI 新增 `say`；修"打开会话不贴底"；64 tests
 - 2026-12-06 界面设计 v1 入库（`docs/ui/`）：落地顺序定为 UI-A 主题 → UI-B 时间线模型（M1）→ UI-C 断点分叉（M2）；设备/设置页先补需求
+- 2026-12-06 UI-A 主题基线：`theme.dart` 令牌 + 深浅两套；气泡/状态色/FAB/SnackBar 对齐设计，模拟器深浅各验一遍
 
 ## 10. 维护规则
 

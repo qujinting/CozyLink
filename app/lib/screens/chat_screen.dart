@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../blurhash.dart';
 import '../controller.dart';
+import '../theme.dart';
 
 /// 会话页：消息列表 + 输入框 + 手动同步。
 ///
@@ -488,12 +489,10 @@ class _Bubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final bg = mine
-        ? theme.colorScheme.primaryContainer
-        : theme.colorScheme.surfaceContainerHighest;
-    final fg = mine
-        ? theme.colorScheme.onPrimaryContainer
-        : theme.colorScheme.onSurfaceVariant;
+    final t = CozyTokens.of(context);
+    // 对方的白纸卡 + 1px 边，自己的苔绿软底无边：靠底色区分说话人，比头像省地方
+    final bg = mine ? t.mossSoft : t.surface;
+    final fg = mine ? t.mossInk : t.ink;
 
     return Align(
       alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
@@ -503,7 +502,15 @@ class _Bubble extends StatelessWidget {
         constraints: const BoxConstraints(maxWidth: 460),
         decoration: BoxDecoration(
           color: bg,
-          borderRadius: BorderRadius.circular(14),
+          // 靠人那一侧压平：一眼看出谁说的，比对齐更省事
+          borderRadius: BorderRadius.only(
+            topLeft: Radius.circular(mine ? 14 : 4),
+            topRight: Radius.circular(mine ? 4 : 14),
+            bottomLeft: const Radius.circular(14),
+            bottomRight: const Radius.circular(14),
+          ),
+          border: mine ? null : Border.all(color: t.line),
+          boxShadow: mine ? null : CozyShadow.s1,
         ),
         child: Column(
           crossAxisAlignment:
@@ -514,13 +521,14 @@ class _Bubble extends StatelessWidget {
             else
               SelectableText(
                 message.body.isNotEmpty ? message.body : '[${message.kind}]',
-                style: TextStyle(color: fg, fontSize: 15),
+                style: TextStyle(color: fg, fontSize: 14.5, height: 1.45),
               ),
             const SizedBox(height: 2),
             Text(
               _time(message.tsMs),
-              style: theme.textTheme.labelSmall
-                  ?.copyWith(color: fg.withValues(alpha: 0.7)),
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: mine ? t.moss.withValues(alpha: 0.75) : t.ink4,
+              ),
             ),
           ],
         ),
@@ -557,6 +565,16 @@ class _Bubble extends StatelessWidget {
       status = mine ? '在你本机' : '仅存于源设备';
     }
 
+    // 状态色照设计的语义：拿到用苔绿、在传用琥珀、离线用石灰（离线不是错误，绝不用红）
+    final tokens = CozyTokens.of(context);
+    final Color statusColor = mine
+        ? fg.withValues(alpha: 0.75)
+        : have
+            ? tokens.moss
+            : (pending || (resume?.resumable ?? false))
+                ? tokens.amber
+                : tokens.slate;
+
     // 图片先给缩略图：它是随消息自动拉的那一份，见没见到图不该由用户点
     final thumb = message.thumbPath;
     if (message.isImage) {
@@ -582,9 +600,7 @@ class _Bubble extends StatelessWidget {
           const SizedBox(height: 4),
           Text(
             '${message.fileName} · ${message.sizeText} · $status',
-            style: theme.textTheme.labelSmall?.copyWith(
-              color: fg.withValues(alpha: 0.75),
-            ),
+            style: theme.textTheme.labelSmall?.copyWith(color: statusColor),
           ),
           if (!have) _downloadRow(context, fg, pending, resume),
         ],
@@ -594,7 +610,7 @@ class _Bubble extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _fileRow(theme, fg, status),
+        _fileRow(theme, fg, status, statusColor),
         // 要能看到"真的在动"，否则大文件传输期间界面和卡死没区别
         if (pending && progress.total > 0)
           Padding(
@@ -617,7 +633,7 @@ class _Bubble extends StatelessWidget {
   }
 
   /// 文件/图片共用的那一行：图标 + 文件名 + 状态
-  Widget _fileRow(ThemeData theme, Color fg, String status) {
+  Widget _fileRow(ThemeData theme, Color fg, String status, Color statusColor) {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -641,9 +657,7 @@ class _Bubble extends StatelessWidget {
             const SizedBox(height: 2),
             Text(
               '${message.sizeText} · $status',
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: fg.withValues(alpha: 0.75),
-              ),
+              style: theme.textTheme.labelSmall?.copyWith(color: statusColor),
             ),
           ],
         ),

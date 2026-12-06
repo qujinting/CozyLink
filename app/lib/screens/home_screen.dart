@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../controller.dart';
+import '../theme.dart';
 import 'chat_screen.dart';
 
 /// 首页：本机身份 + 空间列表。没有账号、没有登录，"输码即进群"。
@@ -178,7 +179,7 @@ class _Body extends StatelessWidget {
                       state.started ? Icons.wifi_tethering : Icons.wifi_off,
                       color: state.started
                           ? theme.colorScheme.primary
-                          : theme.colorScheme.error,
+                          : CozyTokens.of(context).slate,
                     ),
                     const SizedBox(width: 8),
                     Text(
@@ -207,7 +208,10 @@ class _Body extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 16),
-        Text('共享空间', style: theme.textTheme.titleSmall),
+        Text(
+          '共享空间',
+          style: label(color: theme.colorScheme.onSurfaceVariant),
+        ),
         const SizedBox(height: 8),
         if (state.spaces.isEmpty)
           Padding(
@@ -229,9 +233,18 @@ class _Body extends StatelessWidget {
                     style: const TextStyle(fontSize: 14),
                   ),
                 ),
-                title: Text(s.name),
-                subtitle: Text(
-                  '${s.code} · ${state.peerCountFor(s.id)} 台在线',
+                title: Text(s.name, style: serif(size: 16)),
+                subtitle: Text.rich(
+                  TextSpan(
+                    children: [
+                      // 邀请码是身份，等宽 + 字距，抄的时候不串行
+                      TextSpan(
+                        text: s.code,
+                        style: mono(size: 11.5, letterSpacing: 0.8),
+                      ),
+                      TextSpan(text: ' · ${state.peerCountFor(s.id)} 台在线'),
+                    ],
+                  ),
                   style: theme.textTheme.bodySmall,
                 ),
                 trailing: const Icon(Icons.chevron_right),
