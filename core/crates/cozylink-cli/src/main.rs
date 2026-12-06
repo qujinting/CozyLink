@@ -514,6 +514,7 @@ fn say_media(
         "file",
         hash,
         &[],
+        "",
         size as i64,
         mime,
         &name,

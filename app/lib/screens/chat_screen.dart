@@ -1,7 +1,10 @@
 import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../blurhash.dart';
 import '../controller.dart';
 
 /// 会话页：消息列表 + 输入框 + 手动同步。
@@ -310,20 +313,26 @@ class _Bubble extends StatelessWidget {
 
     // 图片先给缩略图：它是随消息自动拉的那一份，见没见到图不该由用户点
     final thumb = message.thumbPath;
-    if (message.isImage && thumb != null && thumb.isNotEmpty) {
+    if (message.isImage) {
+      // 三种状态：缩略图已到手 → 直接显示；只有 blurhash → 模糊占位；
+      // 连 blurhash 都没有（老消息 / 非本版本发的）→ 退化成文件行
+      final Widget preview = (thumb != null && thumb.isNotEmpty)
+          ? ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: Image.file(
+                File(thumb),
+                width: 220,
+                fit: BoxFit.cover,
+                // 缩略图可能被系统清理掉，别让整页崩
+                errorBuilder: (_, _, _) => _BlurOrRow(blurhash: message.blurhash),
+              ),
+            )
+          : _BlurOrRow(blurhash: message.blurhash);
+
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(10),
-            child: Image.file(
-              File(thumb),
-              width: 220,
-              fit: BoxFit.cover,
-              // 缩略图可能被系统清理掉，别让整页崩
-              errorBuilder: (_, _, _) => _fileRow(theme, fg, status),
-            ),
-          ),
+          preview,
           const SizedBox(height: 4),
           Text(
             '${message.fileName} · ${message.sizeText} · $status',
@@ -460,5 +469,87 @@ class _Bubble extends StatelessWidget {
     final h = t.hour.toString().padLeft(2, '0');
     final m = t.minute.toString().padLeft(2, '0');
     return '$h:$m';
+  }
+}
+
+/// 图片的占位：有 blurhash 就画模糊预览，没有就是一块灰。
+///
+/// 为什么值得做：换新设备同步历史、或者源设备关机时，用户至少能看出
+/// "这是张什么颜色的图"，而不是对着一排文件图标猜。
+class _BlurOrRow extends StatefulWidget {
+  const _BlurOrRow({required this.blurhash});
+
+  final String blurhash;
+
+  @override
+  State<_BlurOrRow> createState() => _BlurOrRowState();
+}
+
+class _BlurOrRowState extends State<_BlurOrRow> {
+  // 反正是模糊图，32×24 足够；再大只是浪费解码时间
+  static const int _w = 32;
+  static const int _h = 24;
+
+  ui.Image? _image;
+
+  @override
+  void initState() {
+    super.initState();
+    _decode();
+  }
+
+  @override
+  void didUpdateWidget(covariant _BlurOrRow old) {
+    super.didUpdateWidget(old);
+    if (old.blurhash != widget.blurhash) {
+      _image?.dispose();
+      _image = null;
+      _decode();
+    }
+  }
+
+  @override
+  void dispose() {
+    _image?.dispose();
+    super.dispose();
+  }
+
+  void _decode() {
+    final hash = widget.blurhash;
+    if (hash.isEmpty) return;
+    final Uint8List pixels;
+    try {
+      pixels = BlurHash.decode(hash, width: _w, height: _h);
+    } on Object {
+      return; // 解不开就当没有，别让一条坏数据毁掉整页
+    }
+    ui.decodeImageFromPixels(pixels, _w, _h, ui.PixelFormat.rgba8888, (img) {
+      if (!mounted) {
+        img.dispose();
+        return;
+      }
+      setState(() => _image = img);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final image = _image;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(10),
+      child: SizedBox(
+        width: 220,
+        height: 165,
+        child: image == null
+            ? ColoredBox(color: theme.colorScheme.surfaceContainerHighest)
+            : RawImage(
+                image: image,
+                fit: BoxFit.cover,
+                // 低质量插值本来就该糊，正好符合"模糊预览"的意图
+                filterQuality: FilterQuality.low,
+              ),
+      ),
+    );
   }
 }

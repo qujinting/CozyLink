@@ -890,6 +890,7 @@ async fn call(state: &mut State, method: &str, p: &Value) -> ApiResult {
                             // 图片才有：缩略图随消息自动拉，原图点了才拉
                             "thumb_hash": m.thumb_hash.as_ref().map(hex::encode),
                             "thumb_path": m.thumb_path,
+                            "blurhash": m.blurhash,
                         })
                     })
                     .collect(),

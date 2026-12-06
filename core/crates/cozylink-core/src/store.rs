@@ -31,6 +31,8 @@ pub struct TimelineRow {
     pub blob_hash: Option<Vec<u8>>,
     /// 图片缩略图哈希（随消息自动拉取的那份）
     pub thumb_hash: Option<Vec<u8>>,
+    /// 模糊预览（blurhash）。缩略图没到手时靠它占位
+    pub blurhash: String,
     pub blob_size: Option<i64>,
     pub file_name: String,
     pub mime: String,
@@ -127,6 +129,8 @@ impl Store {
         // 同一进程会有多个连接（UI 一个、每个网络会话一个），写冲突靠它排队而不是报 BUSY
         conn.busy_timeout(std::time::Duration::from_secs(5)).ok();
         conn.execute_batch(MIGRATION)?;
+        // 0001 之后新增的列：`CREATE TABLE IF NOT EXISTS` 对老库不起作用，得单独补
+        ensure_column(&conn, "message", "blurhash", "TEXT")?;
         Ok(Self { conn })
     }
 
@@ -255,6 +259,7 @@ impl Store {
         kind: &str,
         blob_hash: &[u8],
         thumb_hash: &[u8],
+        blurhash: &str,
         size: i64,
         mime: &str,
         file_name: &str,
@@ -262,9 +267,9 @@ impl Store {
     ) -> Result<()> {
         self.conn.execute(
             "INSERT INTO message(event_id, space_id, segment_id, sender_home, sender_device,
-                                 kind, blob_hash, thumb_hash, blob_size, mime, file_name,
+                                 kind, blob_hash, thumb_hash, blurhash, blob_size, mime, file_name,
                                  origin_device, ts_ms)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
              ON CONFLICT(event_id) DO NOTHING",
             params![
                 &ev.id,
@@ -275,6 +280,7 @@ impl Store {
                 kind,
                 blob_hash,
                 thumb_hash,
+                blurhash,
                 size,
                 mime,
                 file_name,
@@ -290,8 +296,8 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT m.event_id, m.segment_id, s.start_ts, m.ts_ms, m.kind,
                     coalesce(m.body, ''), lower(hex(m.sender_device)),
-                    m.blob_hash, m.thumb_hash, m.blob_size, coalesce(m.file_name, ''),
-                    coalesce(m.mime, ''), m.origin_device
+                    m.blob_hash, m.thumb_hash, coalesce(m.blurhash, ''), m.blob_size,
+                    coalesce(m.file_name, ''), coalesce(m.mime, ''), m.origin_device
              FROM message m
              JOIN segment s ON s.id = m.segment_id
              WHERE m.space_id = ?1
@@ -311,10 +317,11 @@ impl Store {
                     // 附件消息才有下面几列；文本消息是 NULL
                     blob_hash: r.get(7)?,
                     thumb_hash: r.get(8)?,
-                    blob_size: r.get(9)?,
-                    file_name: r.get(10)?,
-                    mime: r.get(11)?,
-                    origin_device: r.get(12)?,
+                    blurhash: r.get(9)?,
+                    blob_size: r.get(10)?,
+                    file_name: r.get(11)?,
+                    mime: r.get(12)?,
+                    origin_device: r.get(13)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -678,8 +685,21 @@ impl Store {
     }
 }
 
-pub fn now_ms() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
+/// 给已存在的表补列。SQLite 没有 `ADD COLUMN IF NOT EXISTS`，只能先查 `pragma_table_info`。
+fn ensure_column(conn: &Connection, table: &str, column: &str, decl: &str) -> Result<()> {
+    let exists: i64 = conn.query_row(
+        "SELECT count(*) FROM pragma_table_info(?1) WHERE name = ?2",
+        params![table, column],
+        |r| r.get(0),
+    )?;
+    if exists == 0 {
+        conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl}"))?;
+        log::info!("迁移：{table} 补列 {column} {decl}");
+    }
+    Ok(())
+}
+
+pub fn now_ms() -> i64 {    use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -699,6 +719,40 @@ mod tests {
         let s = Store::open_memory().unwrap();
         let n = s.table_count().unwrap();
         assert!(n > 15, "表数量异常：{n}");
+    }
+
+    /// 老版本建的库没有 `message.blurhash`：升级后必须能打开并自动补列，
+    /// 否则用户一升级就"打不开数据库"。
+    #[test]
+    fn old_db_gets_blurhash_column() {
+        let path = std::env::temp_dir().join(format!("czl-old-{}.db", std::process::id()));
+        for s in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{}", path.display(), s));
+        }
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(
+                "CREATE TABLE message (
+                   event_id BLOB PRIMARY KEY, space_id BLOB NOT NULL, segment_id BLOB NOT NULL,
+                   sender_home BLOB NOT NULL, sender_device BLOB NOT NULL, kind TEXT NOT NULL,
+                   body TEXT, blob_hash BLOB, thumb_hash BLOB, blob_size INTEGER, mime TEXT,
+                   file_name TEXT, origin_device BLOB, reply_to BLOB, ts_ms INTEGER NOT NULL,
+                   recalled INTEGER NOT NULL DEFAULT 0);",
+            )
+            .unwrap();
+        }
+
+        // 打开即迁移：不能报错
+        let s = Store::open(&path).unwrap();
+        let n: i64 = s
+            .conn
+            .query_row(
+                "SELECT count(*) FROM pragma_table_info('message') WHERE name = 'blurhash'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1, "blurhash 列没补上");
     }
 
     #[test]

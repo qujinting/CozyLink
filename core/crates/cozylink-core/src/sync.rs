@@ -151,6 +151,7 @@ pub(crate) fn apply_event(store: &mut Store, space: &DerivedSpace, ev: pb::Event
                     kind,
                     &m.blob_hash,
                     &m.thumb_hash,
+                    &m.blurhash,
                     m.size as i64,
                     &m.mime,
                     &m.name,

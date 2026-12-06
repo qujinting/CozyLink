@@ -28,6 +28,8 @@ pub struct Thumb {
     /// 原图尺寸（消息里要记，界面上按比例占位）
     pub width: u32,
     pub height: u32,
+    /// 极小的模糊预览（约 28 字符）。缩略图还没拉到、或源离线时靠它显示"大概是张什么图"
+    pub blurhash: String,
 }
 
 /// 能不能做缩略图。动图与矢量图不做：前者截一帧会误导，后者本来就没有位图。
@@ -78,6 +80,7 @@ pub fn make_thumb(path: &Path) -> Result<Option<Thumb>> {
                     data: buf,
                     width,
                     height,
+                    blurhash: blurhash_of(&rgb),
                 }));
             }
         }
@@ -91,8 +94,24 @@ pub fn make_thumb(path: &Path) -> Result<Option<Thumb>> {
     }
 }
 
-/// 按扩展名猜 MIME。
+/// 从 RGB 图算 blurhash（4×3 分量：够看出"什么颜色、怎么分布"，再细就没意义了）
 ///
+/// 失败不影响缩略图本身——返回空串，界面退化成灰色占位。
+fn blurhash_of(rgb: &image::RgbImage) -> String {
+    let mut rgba = Vec::with_capacity((rgb.width() * rgb.height() * 4) as usize);
+    for px in rgb.pixels() {
+        rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+    }
+    match blurhash::encode(4, 3, rgb.width(), rgb.height(), &rgba) {
+        Ok(h) => h,
+        Err(e) => {
+            log::warn!("blurhash 生成失败：{e}");
+            String::new()
+        }
+    }
+}
+
+/// 按扩展名猜 MIME。///
 /// 只覆盖常见图片/音视频：手机相册来的基本都在里面。猜不出来就按二进制处理，
 /// 不影响收发，只是不会有缩略图。
 pub fn guess_mime(name: &str) -> &'static str {
@@ -159,6 +178,18 @@ mod tests {
         assert!(thumb.width() <= MAX_SIDE && thumb.height() <= MAX_SIDE);
         // 长边应该贴近 512，而不是缩过头
         assert_eq!(thumb.width().max(thumb.height()), MAX_SIDE);
+        // blurhash 要能解回去（长度随分量数变化，别硬编码）
+        assert!(!t.blurhash.is_empty(), "blurhash 不该为空");
+        assert!(
+            (20..=80).contains(&t.blurhash.len()),
+            "blurhash 长度异常：{} 字符",
+            t.blurhash.len()
+        );
+        assert!(
+            blurhash::decode(&t.blurhash, 8, 8, 1.0).is_ok(),
+            "生成的 blurhash 解不开：{}",
+            t.blurhash
+        );
     }
 
     #[test]

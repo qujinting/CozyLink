@@ -29,6 +29,8 @@ mdns-sd = "0.22"
 log = "0.4"
 # 只用来生成缩略图：解码 png/jpeg/webp，编码 jpeg。不引 C 依赖（WebP 编码要 libwebp）
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+# 只用 encode(.., &[u8])，不要它的 image feature（会把 image 的默认特性拉满，连带 rav1e/av1）
+blurhash = "0.2"
 
 [profile.release]
 lto = "thin"

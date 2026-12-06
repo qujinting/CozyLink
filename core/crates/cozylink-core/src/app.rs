@@ -47,6 +47,8 @@ pub struct MessageView {
     pub thumb_hash: Option<Vec<u8>>,
     /// 缩略图在本机时的路径
     pub thumb_path: Option<String>,
+    /// 图片的模糊预览（blurhash）：缩略图还没到手时先显示这个
+    pub blurhash: String,
 }
 
 pub struct Service {
@@ -215,6 +217,7 @@ impl Service {
             local_path: None,
             thumb_hash: None,
             thumb_path: None,
+            blurhash: String::new(),
         })
     }
 
@@ -261,7 +264,8 @@ impl Service {
             .register_blob_source(&hash, &self.device_id(), path, true)?;
 
         // 图片额外做一份缩略图：它随消息自动同步，对方不用点就能看到大致内容
-        let (thumb_hash, thumb_w, thumb_h) = self.build_thumb(path, &mime, &file_name).await?;
+        let (thumb_hash, thumb_w, thumb_h, blurhash) =
+            self.build_thumb(path, &mime, &file_name).await?;
         // kind 决定接收端把它当图片还是普通文件（同步时按这个值落库）
         let (kind, blob_kind) = if crate::media::is_thumbable(&mime) {
             ("image", crate::proto::v1::BlobKind::BlobImage)
@@ -284,7 +288,7 @@ impl Service {
                     origin_device: self.device_id().to_vec(),
                     kind: blob_kind as i32,
                     thumb_hash: thumb_hash.clone(),
-                    blurhash: String::new(),
+                    blurhash: blurhash.clone(),
                     width: thumb_w as u32,
                     height: thumb_h as u32,
                     reply_to: vec![],
@@ -314,6 +318,7 @@ impl Service {
             kind,
             &hash,
             &thumb_hash,
+            &blurhash,
             size as i64,
             &mime,
             &file_name,
@@ -348,20 +353,21 @@ impl Service {
                 Some(thumb_hash)
             },
             thumb_path,
+            blurhash,
         })
     }
 
-    /// 生成缩略图并落盘登记，返回 `(hash, 原图宽, 原图高)`。
+    /// 生成缩略图并落盘登记，返回 `(hash, 原图宽, 原图高, blurhash)`。
     ///
-    /// 不是图片、解不开都返回空 hash——按普通附件处理，不能让一张坏图阻断发送。
+    /// 不是图片、解不开都返回空值——按普通附件处理，不能让一张坏图阻断发送。
     async fn build_thumb(
         &self,
         path: &std::path::Path,
         mime: &str,
         file_name: &str,
-    ) -> Result<(Vec<u8>, u64, u64)> {
+    ) -> Result<(Vec<u8>, u64, u64, String)> {
         if !crate::media::is_thumbable(mime) {
-            return Ok((Vec::new(), 0, 0));
+            return Ok((Vec::new(), 0, 0, String::new()));
         }
 
         let src = path.to_path_buf();
@@ -371,7 +377,7 @@ impl Service {
             .map_err(|e| Error::Codec(format!("缩略图任务失败：{e}")))?;
 
         let Some(t) = made? else {
-            return Ok((Vec::new(), 0, 0));
+            return Ok((Vec::new(), 0, 0, String::new()));
         };
 
         let hash = blake3::hash(&t.data).as_bytes().to_vec();
@@ -388,18 +394,19 @@ impl Service {
             "thumb",
             t.width,
             t.height,
-            "",
+            &t.blurhash,
         )?;
         self.store
             .register_blob_source(&hash, &self.device_id(), &out, true)?;
         log::info!(
-            "缩略图 {}：{} 字节（原图 {}×{}）",
+            "缩略图 {}：{} 字节（原图 {}×{}，blurhash {}）",
             hex::encode(&hash[..4]),
             t.data.len(),
             t.width,
-            t.height
+            t.height,
+            &t.blurhash
         );
-        Ok((hash, t.width as u64, t.height as u64))
+        Ok((hash, t.width as u64, t.height as u64, t.blurhash))
     }
 
     /// 本机是否已持有该实体（任意登记设备名下）
@@ -428,6 +435,7 @@ impl Service {
                 local_path: None,
                 thumb_hash: r.thumb_hash,
                 thumb_path: None,
+                blurhash: r.blurhash,
             })
             .collect::<Vec<_>>();
 

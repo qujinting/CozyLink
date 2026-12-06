@@ -80,6 +80,7 @@ class Message {
     this.localPath,
     this.thumbHash,
     this.thumbPath,
+    this.blurhash = '',
   });
 
   final String eventId;
@@ -102,6 +103,9 @@ class Message {
   final String? thumbHash;
   /// 缩略图已在本机时的路径
   final String? thumbPath;
+
+  /// 图片的模糊预览（blurhash）；缩略图没到手时先显示它
+  final String blurhash;
 
   bool get isAttachment => blobHash != null && blobHash!.isNotEmpty;
 
@@ -134,6 +138,7 @@ class Message {
         localPath: j['local_path'] as String?,
         thumbHash: j['thumb_hash'] as String?,
         thumbPath: j['thumb_path'] as String?,
+        blurhash: j['blurhash'] as String? ?? '',
       );
 }
 

@@ -57,8 +57,11 @@ Flutter 3.50 UI（dart:ffi，无 codegen）｜ Rust 1.100 核心（cdylib + 手�
   `CZL_LOG` 环境变量（CLI）覆盖
 - 图片缩略图（FR-4.5）：`media::make_thumb` 最长边 512 / ≤64KB / JPEG q75（需求原写 WebP，
   改 JPEG 是因为有损 WebP 要 libwebp 这个 C 依赖）；发送时生成并登记为 `role=thumb` 的独立 blob，
-  事件带 `thumb_hash`；接收端 `_autoThumbs` 自动拉（`blob.fetch{role:"thumb"}`），原图仍要用户点。
-  图片消息 `kind=image`（`BlobKind` 按 mime 归类），UI 直接显示缩略图
+  事件带 `thumb_hash` + `blurhash`；接收端 `_autoThumbs` 自动拉（`blob.fetch{role:"thumb"}`），
+  原图仍要用户点。图片消息 `kind=image`（`BlobKind` 按 mime 归类），UI 直接显示缩略图
+- blurhash 占位：发送端 `blurhash` crate 算 4×3 分量存 `message.blurhash`，缩略图没到手
+  （通常源离线）时 Dart 侧 `BlurHash.decode` 自解码成 32×24 模糊图。解码器是手写的（约 90 行），
+  `tool/ffi_smoke.dart` 里有一条往返自检（纯色图 → Rust 编码 → Dart 解码 → 颜色对齐）
 - 对端地址持久化：同步成功或 mDNS 发现时把 `device_id → addr` 写进 `setting` 的 `peer_addr:*`，
   重启后 `peer_list` 带回（标记 `known`/`online:false`），附件与缩略图仍能回源
 - `app/lib/native.dart` dart:ffi 绑定：请求返回 Future、事件走 Stream；`tool/ffi_smoke.dart` 无窗口跑通全链路
@@ -75,11 +78,10 @@ Flutter 3.50 UI（dart:ffi，无 codegen）｜ Rust 1.100 核心（cdylib + 手�
 - 主动长连接（`peer.sync` 是一次性的；实时推送只发生在对端连入时）
 - 实时阶段传附件（现在实时阶段只跑事件帧，附件要另起会话）
 - 真机 mDNS 联调（模拟器在 NAT 后测不了；已用「手填地址」跑通跨平台同步作为替代验证）
-- blurhash 占位（FR-4.5 写了"离线显示模糊占位"，现在离线是文件卡片 + 文件名）
 - 二维码、托盘、安装包
 - 安卓 APK 未随本轮 Rust 改动重编（`.so` 是构建产物，不跟着提交）
 
-**测试**：58 passing（Rust），`cargo build` 与 `flutter analyze` 均零 warning；
+**测试**：59 passing（Rust），`cargo build` 与 `flutter analyze` 均零 warning；
 `dart run tool/ffi_smoke.dart` 含一段两台引擎直连的附件链路冒烟（清单 → 进度事件 → 清空）。
 
 ## 5. 怎么跑
@@ -168,6 +170,11 @@ adb install -r app/build/app/outputs/flutter-apk/app-debug.apk
 27. **图片消息的 `kind` 由发送端的 `BlobKind` 决定**，不是接收端猜 mime。发送时 `send_media` 按 mime
     填 `BlobImage/BlobVideo/BlobAudio/BlobFile`，接收端 `apply_event` 原样映射；漏填就会在对面显示成
     普通文件（缩略图有、但不按图片渲染）。
+28. **给已存在的表加列不能用 `CREATE TABLE IF NOT EXISTS`**：老库直接跳过，等于没加。SQLite 也没有
+    `ADD COLUMN IF NOT EXISTS`，要查 `pragma_table_info` 再 ALTER（见 `store::ensure_column`）。
+    漏了这条的表现是"升级后一开 App 就报打不开数据库"。
+29. **`blurhash` crate 不要开 `image` feature**。它会把 `image` 的默认特性一起打开（连带 rav1e / tiff /
+    av-scenechange 等一堆解码器）。用 `encode(w, h, width, height, &rgba)` 这个纯字节接口就够。
 
 ## 7. 协议速查（改协议前必看）
 
@@ -218,6 +225,7 @@ adb install -r app/build/app/outputs/flutter-apk/app-debug.apk
 - 2026-12-02 建仓推送 `main`：README / LICENSE(Apache-2.0) / .gitignore / .gitattributes；`target/`、`*.db`、`.workbuddy/` 已忽略
 - 2026-12-03 传输可见：`transfer.list` 待下载清单 + `transfer.progress` 进度事件 + 卡片进度条；长任务后台化；断点续传真的落位图，50 tests
 - 2026-12-06 图片缩略图（512px/≤64KB/JPEG，自动拉取）+ 对端地址持久化；CLI send-file 改走 Service；58 tests
+- 2026-12-06 blurhash 占位：源离线时显示模糊预览（4×3 分量，Dart 手写解码器 + 冒烟往返自检）；老库自动补列；59 tests
 
 ## 10. 维护规则
 
