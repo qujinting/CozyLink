@@ -324,6 +324,29 @@ fn apply_discovery(state: &mut State, ev: DiscoveryEvent) -> Option<Value> {    
     }
 }
 
+/// 一条消息的线上形态。`message.list` 与 `message.search` 必须完全一致，
+/// 否则界面在两种列表里会显示出不同的字段（踩过一次：搜索结果没有 thumb_path）。
+fn message_json(m: &cozylink_core::app::MessageView) -> Value {
+    json!({
+        "event_id": hex::encode(&m.event_id),
+        "ts_ms": m.ts_ms,
+        "kind": m.kind,
+        "body": m.body,
+        "sender": m.sender,
+        // 附件字段：文本消息里都是 null / 空串
+        "blob_hash": m.blob_hash.as_ref().map(hex::encode),
+        "blob_size": m.blob_size,
+        "file_name": m.file_name,
+        "mime": m.mime,
+        "origin": m.origin_device.as_ref().map(hex::encode),
+        "local_path": m.local_path,
+        // 图片才有：缩略图随消息自动拉，原图点了才拉
+        "thumb_hash": m.thumb_hash.as_ref().map(hex::encode),
+        "thumb_path": m.thumb_path,
+        "blurhash": m.blurhash,
+    })
+}
+
 fn peer_json(p: &Peer) -> Value {
     json!({
         "device_id": p.id_hex(),
@@ -862,39 +885,19 @@ async fn call(state: &mut State, method: &str, p: &Value) -> ApiResult {
                 .svc
                 .messages(&sid, limit)
                 .map_err(|e| ApiError::new("db", format!("{e}")))?;
-            Ok(Value::Array(
-                rows.iter()
-                    .map(|m| {
-                        let have = match &m.blob_hash {
-                            Some(h) => state
-                                .svc
-                                .local_path_any(h)
-                                .ok()
-                                .flatten()
-                                .map(|p| p.display().to_string()),
-                            None => None,
-                        };
-                        json!({
-                            "event_id": hex::encode(&m.event_id),
-                            "ts_ms": m.ts_ms,
-                            "kind": m.kind,
-                            "body": m.body,
-                            "sender": m.sender,
-                            // 附件字段：文本消息里都是 null / 空串
-                            "blob_hash": m.blob_hash.as_ref().map(hex::encode),
-                            "blob_size": m.blob_size,
-                            "file_name": m.file_name,
-                            "mime": m.mime,
-                            "origin": m.origin_device.as_ref().map(hex::encode),
-                            "local_path": have,
-                            // 图片才有：缩略图随消息自动拉，原图点了才拉
-                            "thumb_hash": m.thumb_hash.as_ref().map(hex::encode),
-                            "thumb_path": m.thumb_path,
-                            "blurhash": m.blurhash,
-                        })
-                    })
-                    .collect(),
-            ))
+            Ok(Value::Array(rows.iter().map(message_json).collect()))
+        }
+
+        // 全文搜索：正文走 FTS，文件名走 LIKE；按时间倒序
+        "message.search" => {
+            let sid = space_param(p)?;
+            let query = str_param(p, "query")?;
+            let limit = p.get("limit").and_then(Value::as_u64).unwrap_or(50) as usize;
+            let rows = state
+                .svc
+                .search(&sid, query, limit)
+                .map_err(|e| ApiError::new("db", format!("{e}")))?;
+            Ok(Value::Array(rows.iter().map(message_json).collect()))
         }
 
         // 列表 = 此刻 mDNS 看到的 + 上次连过的（后者标 known，地址仍可用）

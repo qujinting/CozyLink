@@ -318,6 +318,32 @@ class AppState extends ChangeNotifier {
     return parsed;
   }
 
+  /// 全空间搜索（正文 + 文件名），结果按时间倒序。
+  ///
+  /// 不走缓存：搜索是随打随查的，缓存反而要处理失效。
+  /// 查询长度 <1 直接返回空，别拿空串去扫库。
+  Future<List<Message>> search(String spaceId, String query) async {
+    final engine = _engine;
+    final q = query.trim();
+    if (engine == null || q.isEmpty) return const [];
+    final r = await engine.call('message.search', {
+      'space': spaceId,
+      'query': q,
+      'limit': 80,
+    }) as List;
+    return r.cast<Map<String, dynamic>>().map(Message.fromJson).toList();
+  }
+
+  /// 按 event_id 找已缓存的消息下标（搜索结果要回到上下文用）
+  int? indexOfEvent(String spaceId, String eventId) {
+    final list = _messages[spaceId];
+    if (list == null) return null;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].eventId == eventId) return i;
+    }
+    return null;
+  }
+
   /// 图片缩略图自动拉取（需求 FR-5.1：唯一的例外，原图仍按需）。
   ///
   /// 串行、失败记一笔不再重试——缩略图是"锦上添花"，为它反复重连不值当。

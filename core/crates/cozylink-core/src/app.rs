@@ -404,7 +404,7 @@ impl Service {
             t.data.len(),
             t.width,
             t.height,
-            &t.blurhash
+            t.blurhash
         );
         Ok((hash, t.width as u64, t.height as u64, t.blurhash))
     }
@@ -440,6 +440,49 @@ impl Service {
             .collect::<Vec<_>>();
 
         // 附件是否已在本地，逐条补上（列表通常几十条，查一次的开销可接受）
+        for m in &mut out {
+            if let Some(h) = &m.blob_hash {
+                if let Ok(Some(p)) = self.store.local_path_any(h) {
+                    m.local_path = Some(p.display().to_string());
+                }
+            }
+            if let Some(h) = &m.thumb_hash {
+                if let Ok(Some(p)) = self.store.local_path_any(h) {
+                    m.thumb_path = Some(p.display().to_string());
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// 全空间搜索（正文 + 文件名），按时间倒序返回。
+    pub fn search(
+        &self,
+        space_id: &[u8],
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<MessageView>> {
+        let rows = self.store.search_messages(space_id, query, limit)?;
+        let mut out: Vec<MessageView> = rows
+            .into_iter()
+            .map(|r| MessageView {
+                event_id: r.event_id,
+                ts_ms: r.ts_ms,
+                kind: r.kind,
+                body: r.body,
+                sender: r.sender_device,
+                blob_hash: r.blob_hash,
+                blob_size: r.blob_size,
+                file_name: r.file_name,
+                mime: r.mime,
+                origin_device: r.origin_device,
+                local_path: None,
+                thumb_hash: r.thumb_hash,
+                thumb_path: None,
+                blurhash: r.blurhash,
+            })
+            .collect();
+        // 附件是否在手：界面上要区分"能直接打开"和"还得回源"
         for m in &mut out {
             if let Some(h) = &m.blob_hash {
                 if let Ok(Some(p)) = self.store.local_path_any(h) {

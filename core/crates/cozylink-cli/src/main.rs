@@ -40,6 +40,13 @@ enum Cmd {
     Init { db: PathBuf },
     /// 本地自检：派生 → 加密 → 落库 → 按段排序读出
     Selftest { db: PathBuf, code: String },
+    /// 往空间里写一条文本（和 App 走同一个 Service 用例）
+    Say {
+        db: PathBuf,
+        code: String,
+        /// 正文，多个词用引号包起来
+        text: String,
+    },
     /// 往空间里发一个文件（桌面端能力，也用于附件链路测试）
     SendFile {
         db: PathBuf,
@@ -191,6 +198,7 @@ async fn run(cli: Cli) -> Result<()> {
             live,
             watch,
         } => find_cmd(&db, &code, secs, say.as_deref(), live, watch).await?,
+        Cmd::Say { db, code, text } => say_cmd(&db, &code, &text).await?,
         Cmd::SendFile { db, code, path } => send_file(&db, &code, &path).await?,
         Cmd::FetchBlob {
             db,
@@ -382,6 +390,19 @@ async fn send_file(db: &Path, code: &str, path: &Path) -> Result<()> {
         println!("缩略图 {}", hex::encode(&t[..4.min(t.len())]));
     }
     println!("（实体只留在本机，对端按需回源拉取）");
+    Ok(())
+}
+
+/// 写一条文本。和 App 同一条用例路径，方便造测试数据（搜索、同步都能用）
+async fn say_cmd(db: &Path, code: &str, text: &str) -> Result<()> {
+    let mut svc = cozylink_core::app::Service::open(db)?;
+    let d = space::derive(code)?;
+    if svc.space(&d.space_id).is_none() {
+        svc.add_space(code, "调试空间")?;
+    }
+    let m = svc.send_text(&d.space_id, text)?;
+    println!("已写入：{}", m.body);
+    println!("事件 {}", hex::encode(&m.event_id));
     Ok(())
 }
 

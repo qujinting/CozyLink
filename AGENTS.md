@@ -69,6 +69,7 @@ Flutter 3.50 UI（dart:ffi，无 codegen）｜ Rust 1.100 核心（cdylib + 手�
 - 首页「手填地址同步」：mDNS 不通时直接连 `IP:端口`（`peer.sync`），已用它跑通 **安卓 ↔ Windows 真实跨平台同步**
 - **安卓已编译并实测通过**（APK 装进 API 37 模拟器）：身份生成、端口绑定 34343、`MulticastLock`、
   输码进群（Argon2id）、发消息与时间线渲染、切后台起前台服务 + `PARTIAL_WAKE_LOCK`、回前台自动释放
+- 界面设计：`docs/ui/` 两套高保真原型（桌面三栏 / 手机四屏）+ 设计令牌 + 规范页，纯静态无依赖；要点见 `docs/ui/README.md`
 
 **未做**
 - 附件：收发双向可用，进度可见。`blob.fetch{addr,hash,device_id?}` 走 `SessionMode::Blob` 专用连接；
@@ -78,10 +79,15 @@ Flutter 3.50 UI（dart:ffi，无 codegen）｜ Rust 1.100 核心（cdylib + 手�
 - 主动长连接（`peer.sync` 是一次性的；实时推送只发生在对端连入时）
 - 实时阶段传附件（现在实时阶段只跑事件帧，附件要另起会话）
 - 真机 mDNS 联调（模拟器在 NAT 后测不了；已用「手填地址」跑通跨平台同步作为替代验证）
+- 全文搜索（FR-4.9）：`message.search{space,query,limit}` → `Service::search` → `store::search_messages`；
+  正文走 FTS5 trigram（≥3 字），任一 token 少于 3 字整条退化成 LIKE（"火锅"这种查得出），
+  文件名也参与匹配（附件正文为空）；结果按时间倒序。会话页顶栏搜索 → 就地结果列表 + 关键词高亮，
+  点一条弹「当时的上下文」（前后各 2 条）
 - 二维码、托盘、安装包
 - 安卓 APK 未随本轮 Rust 改动重编（`.so` 是构建产物，不跟着提交）
+- 设计稿尚未落到 Flutter：`app/lib` 仍是默认 M3 样式，原型与令牌在 `docs/ui/`
 
-**测试**：59 passing（Rust），`cargo build` 与 `flutter analyze` 均零 warning；
+**测试**：64 passing（Rust），`cargo build` 与 `flutter analyze` 均零 warning；
 `dart run tool/ffi_smoke.dart` 含一段两台引擎直连的附件链路冒烟（清单 → 进度事件 → 清空）。
 
 ## 5. 怎么跑
@@ -175,6 +181,11 @@ adb install -r app/build/app/outputs/flutter-apk/app-debug.apk
     漏了这条的表现是"升级后一开 App 就报打不开数据库"。
 29. **`blurhash` crate 不要开 `image` feature**。它会把 `image` 的默认特性一起打开（连带 rav1e / tiff /
     av-scenechange 等一堆解码器）。用 `encode(w, h, width, height, &rgba)` 这个纯字节接口就够。
+30. **FTS5 trigram 对 1~2 个字的查询永远返回空**，不是 bug 是分词原理（造不出三元组）。所以搜索必须
+    先判断：任一 token 少于 3 字就整条走 `LIKE '%x%'`。另外用户输入里的 `%` `_` 要转义（`ESCAPE '\'`），
+    否则搜一个 `%` 会把整个空间捞出来。
+31. **列表"打开就贴底"不能只 jumpTo 一次**。缩略图是异步解码的，图片一到位列表高度就变，原来那次
+    贴底会被顶回去，用户看到的是几屏之前的消息。`_pinToBottom()` 在 0/120/400/900ms 各补一次。
 
 ## 7. 协议速查（改协议前必看）
 
@@ -204,7 +215,7 @@ adb install -r app/build/app/outputs/flutter-apk/app-debug.apk
 
 1. **P0 真机联调**：安卓已跑通模拟器，缺真机验证 mDNS（模拟器在 NAT 后测不了）
 2. **P1 传输独立数据连接**：附件与控制帧共用一条 TLS 连接，大文件期间消息会排队
-3. P1 媒体消息投影（缩略图）、二维码、实时阶段内传附件
+3. P1 二维码邀请、实时阶段内传附件
 4. P2 离线包导出导入、托盘驻留
 
 ## 9. 变更日志（只追加，一行一条）
@@ -225,7 +236,9 @@ adb install -r app/build/app/outputs/flutter-apk/app-debug.apk
 - 2026-12-02 建仓推送 `main`：README / LICENSE(Apache-2.0) / .gitignore / .gitattributes；`target/`、`*.db`、`.workbuddy/` 已忽略
 - 2026-12-03 传输可见：`transfer.list` 待下载清单 + `transfer.progress` 进度事件 + 卡片进度条；长任务后台化；断点续传真的落位图，50 tests
 - 2026-12-06 图片缩略图（512px/≤64KB/JPEG，自动拉取）+ 对端地址持久化；CLI send-file 改走 Service；58 tests
+- 2026-12-06 界面设计：`docs/ui/` 桌面端三栏 + 手机端四屏原型、设计令牌与规范页（纯静态）
 - 2026-12-06 blurhash 占位：源离线时显示模糊预览（4×3 分量，Dart 手写解码器 + 冒烟往返自检）；老库自动补列；59 tests
+- 2026-12-06 全文搜索（FTS trigram + LIKE 兜底，含文件名）+ 会话页搜索态与上下文弹窗；CLI 新增 `say`；修"打开会话不贴底"；64 tests
 
 ## 10. 维护规则
 

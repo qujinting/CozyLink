@@ -393,6 +393,62 @@ mod tests {
         b.close();
     }
 
+    /// 搜索走引擎：发几条 → 搜 3 字以上（FTS）与 2 字（LIKE 兜底）都要能中
+    #[test]
+    fn message_search_end_to_end() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let e = Engine::open_with_sink_for_test(&serde_json::json!({ "db": tmp_db("search") }), tx)
+            .unwrap();
+
+        let sid = call(
+            &e,
+            &mut rx,
+            serde_json::json!({"method":"space.add","params":{"code":"K7M9-XD4B","name":"搜"}}),
+        )["result"]["space_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        for text in ["周末去吃火锅", "火锅底料记得买", "别忘了带伞"] {
+            let r = call(
+                &e,
+                &mut rx,
+                serde_json::json!({"method":"message.send","params":{"space":sid,"text":text}}),
+            );
+            assert_eq!(r["ok"], true, "{r}");
+        }
+
+        // 2 字：走 LIKE 兜底（trigram 造不出 2 字查询）
+        let hits = call(
+            &e,
+            &mut rx,
+            serde_json::json!({"method":"message.search","params":{"space":sid,"query":"火锅"}}),
+        );
+        assert_eq!(hits["ok"], true, "{hits}");
+        assert_eq!(hits["result"].as_array().unwrap().len(), 2, "{hits}");
+        // 倒序：最近的在最前
+        assert_eq!(hits["result"][0]["body"], "火锅底料记得买", "{hits}");
+
+        // 3 字以上：走 FTS
+        let hits = call(
+            &e,
+            &mut rx,
+            serde_json::json!({"method":"message.search","params":{"space":sid,"query":"火锅底料"}}),
+        );
+        assert_eq!(hits["result"].as_array().unwrap().len(), 1, "{hits}");
+
+        // 搜不着的返回空数组，不是报错
+        let hits = call(
+            &e,
+            &mut rx,
+            serde_json::json!({"method":"message.search","params":{"space":sid,"query":"宇宙飞船"}}),
+        );
+        assert_eq!(hits["ok"], true, "{hits}");
+        assert_eq!(hits["result"].as_array().unwrap().len(), 0, "{hits}");
+
+        e.close();
+    }
+
     // ---------- 真实 C ABI 冒烟：模拟 Dart 那边的调用方式 ----------
     static COLLECTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
     static WAKE: Mutex<Option<std_mpsc::Sender<String>>> = Mutex::new(None);

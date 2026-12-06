@@ -328,6 +328,77 @@ impl Store {
         Ok(rows)
     }
 
+    /// 全文搜索：正文走 FTS，文件名走 LIKE（FTS 只索引 `body`）。
+    ///
+    /// 分词器是 trigram，`MATCH` 至少要 3 个字符，因此：
+    /// - 查询里**任一**词少于 3 字（"火锅"、"8MB"）就整条退化成 LIKE 扫描——
+    ///   trigram 对 2 字串产生不了三元组，硬走 FTS 会静默返回空
+    /// - 有 `_` / `%` 时 LIKE 要转义，否则用户搜 "%" 会把整库捞出来
+    ///
+    /// 结果按时间**倒序**：搜历史时最近的那条通常就是想要的。
+    pub fn search_messages(
+        &self,
+        space_id: &[u8],
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<TimelineRow>> {
+        let q = query.trim();
+        if q.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+
+        let tokens: Vec<&str> = q.split_whitespace().collect();
+        let use_fts = tokens.iter().all(|t| t.chars().count() >= 3);
+        // FTS 的查询串要自己加引号：用户输入里的 - " * 都是 FTS 语法符号
+        let match_expr = tokens
+            .iter()
+            .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let like = format!("%{}%", escape_like(q));
+
+        let sql = format!(
+            "SELECT m.event_id, m.segment_id, s.start_ts, m.ts_ms, m.kind,
+                    coalesce(m.body, ''), lower(hex(m.sender_device)),
+                    m.blob_hash, m.thumb_hash, coalesce(m.blurhash, ''), m.blob_size,
+                    coalesce(m.file_name, ''), coalesce(m.mime, ''), m.origin_device
+             FROM message m
+             JOIN segment s ON s.id = m.segment_id
+             WHERE m.space_id = ?1
+               AND ({body_hit} OR m.file_name LIKE ?3 ESCAPE '\\')
+             ORDER BY s.start_ts DESC, m.ts_ms DESC, m.rowid DESC
+             LIMIT ?4",
+            body_hit = if use_fts {
+                "m.rowid IN (SELECT rowid FROM message_fts WHERE message_fts MATCH ?2)"
+            } else {
+                "m.body LIKE ?3 ESCAPE '\\'"
+            }
+        );
+
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let rows = stmt
+            .query_map(params![space_id, match_expr, like, limit as i64], |r| {
+                Ok(TimelineRow {
+                    event_id: r.get(0)?,
+                    segment_id: r.get(1)?,
+                    segment_start_ts: r.get(2)?,
+                    ts_ms: r.get(3)?,
+                    kind: r.get(4)?,
+                    body: r.get(5)?,
+                    sender_device: r.get(6)?,
+                    blob_hash: r.get(7)?,
+                    thumb_hash: r.get(8)?,
+                    blurhash: r.get(9)?,
+                    blob_size: r.get(10)?,
+                    file_name: r.get(11)?,
+                    mime: r.get(12)?,
+                    origin_device: r.get(13)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     pub fn segment_count(&self, space_id: &[u8]) -> Result<i64> {
         let n = self.conn.query_row(
             "SELECT count(*) FROM segment WHERE space_id = ?1",
@@ -699,7 +770,20 @@ fn ensure_column(conn: &Connection, table: &str, column: &str, decl: &str) -> Re
     Ok(())
 }
 
-pub fn now_ms() -> i64 {    use std::time::{SystemTime, UNIX_EPOCH};
+/// 转义 LIKE 的通配符（配合 `ESCAPE '\'`）。不转义的话搜一个 `%` 会把整库捞出来。
+fn escape_like(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 4);
+    for c in s.chars() {
+        if matches!(c, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+pub fn now_ms() -> i64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -830,5 +914,121 @@ mod tests {
 
         assert!(store.insert_event(&ev).unwrap(), "首次写入应为 true");
         assert!(!store.insert_event(&ev).unwrap(), "重复写入应为 false");
+    }
+
+    // ---------------------------------------------------------- 全文搜索
+
+    /// 造一个装了若干条文本消息的库（时间递增）
+    fn seeded_store(bodies: &[&str]) -> (Store, crate::space::DerivedSpace, DeviceIdentity, [u8; 8]) {
+        let st = derive("K7M9XD4B").unwrap();
+        let ident = DeviceIdentity::generate();
+        let home = [2u8; 8];
+        let mut store = Store::open_memory().unwrap();
+        store.ensure_space(&st, "家").unwrap();
+        store.ensure_segment(b"seg", &st.space_id, b"g", 1).unwrap();
+        for (i, body) in bodies.iter().enumerate() {
+            let ts = 1000 + i as i64 * 10;
+            let ev = build(
+                &st.space_key,
+                &ident,
+                EventDraft {
+                    space_id: &st.space_id,
+                    segment_id: b"seg",
+                    home_id: &home,
+                    lamport: i as u64 + 1,
+                    ts_ms: ts,
+                    etype: EventType::EventMessage,
+                    payload: text_payload(body, None),
+                    parents: vec![],
+                },
+            )
+            .unwrap();
+            store.insert_text_event(&ev, body).unwrap();
+        }
+        (store, st, ident, home)
+    }
+
+    #[test]
+    fn search_hits_body_substring() {
+        let (store, st, _, _) = seeded_store(&[
+            "今天吃火锅吧",
+            "火锅底料买了吗",
+            "明天再说",
+        ]);
+
+        // 3 字以上走 FTS（trigram）
+        let hits = store.search_messages(&st.space_id, "火锅底料", 10).unwrap();
+        assert_eq!(hits.len(), 1, "应只命中一条");
+        assert_eq!(hits[0].body, "火锅底料买了吗");
+
+        // 中文子串也要能搜到（trigram 天然支持中间匹配）
+        let hits = store.search_messages(&st.space_id, "锅底", 10).unwrap();
+        assert_eq!(hits.len(), 1);
+    }
+
+    #[test]
+    fn search_short_query_falls_back_to_like() {
+        let (store, st, _, _) = seeded_store(&["今天吃火锅", "喝水", "火锅"]);
+
+        // 2 个字：“火锅” 造不出 trigram，必须走 LIKE 兜底
+        let hits = store.search_messages(&st.space_id, "火锅", 10).unwrap();
+        assert_eq!(hits.len(), 2, "2 字查询应命中两条：{:?}", hits.iter().map(|r| &r.body).collect::<Vec<_>>());
+        // 倒序：后写的排前面
+        assert_eq!(hits[0].body, "火锅");
+    }
+
+    #[test]
+    fn search_escapes_like_wildcards() {
+        let (store, st, _, _) = seeded_store(&["进度 50%", "进度 50 个", "随便说说"]);
+
+        // 不转义的话 % 会变成通配符，把三条全捞出来
+        let hits = store.search_messages(&st.space_id, "50%", 10).unwrap();
+        assert_eq!(hits.len(), 1, "`%` 应按字面匹配：{:?}", hits.iter().map(|r| &r.body).collect::<Vec<_>>());
+        assert_eq!(hits[0].body, "进度 50%");
+    }
+
+    #[test]
+    fn search_matches_file_name_and_respects_limit() {
+        let (mut store, st, ident, home) = seeded_store(&["无关的话"]);
+        // 附件消息：正文为空，只能靠文件名命中
+        let ev = build(
+            &st.space_key,
+            &ident,
+            EventDraft {
+                space_id: &st.space_id,
+                segment_id: b"seg",
+                home_id: &home,
+                lamport: 9,
+                ts_ms: 9000,
+                etype: EventType::EventMessage,
+                payload: text_payload("", None),
+                parents: vec![],
+            },
+        )
+        .unwrap();
+        store.insert_event(&ev).unwrap();
+        store
+            .insert_media_message(
+                &ev,
+                "file",
+                &[7u8; 32][..],
+                &[],
+                "",
+                1024,
+                "application/pdf",
+                "家庭聚会照片.pdf",
+                &[3u8; 8],
+            )
+            .unwrap();
+
+        let hits = store.search_messages(&st.space_id, "家庭聚会", 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].file_name, "家庭聚会照片.pdf");
+
+        // limit 生效
+        let hits = store.search_messages(&st.space_id, "无关的话", 1).unwrap();
+        assert_eq!(hits.len(), 1);
+        // 空查询不该返回整库
+        assert!(store.search_messages(&st.space_id, "   ", 10).unwrap().is_empty());
     }
 }
