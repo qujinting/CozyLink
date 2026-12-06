@@ -123,8 +123,11 @@ class Message {
       kind == 'image' || (mime.startsWith('image/') && !mime.contains('svg'));
 
   /// 便于界面直接显示的大小
-  String get sizeText {
-    final n = blobSize ?? 0;
+  String get sizeText => sizeOf(blobSize ?? 0);
+
+  /// 字节数 → 人话。列表页、传输页、气泡共用一处，别让同一个文件在三个地方
+  /// 显示成三种精度。
+  static String sizeOf(int n) {
     if (n < 1024) return '$n B';
     if (n < 1024 * 1024) return '${(n / 1024).toStringAsFixed(1)} KB';
     if (n < 1024 * 1024 * 1024) {
@@ -245,6 +248,12 @@ class AppState extends ChangeNotifier {
 
   final Map<String, List<Message>> _messages = {};
   bool keepAliveEnabled = true;
+
+  /// 设置页的开关。关掉后切后台不再起前台服务（当前正在进行的传输会被系统掐掉）
+  void setKeepAlive(bool v) {
+    keepAliveEnabled = v;
+    notifyListeners();
+  }
 
   bool get ready => _engine != null && started;
   String get shortId =>
@@ -687,18 +696,31 @@ class AppState extends ChangeNotifier {
 
   /// 本空间里源设备在线的附件，一次全下。串行，避免把源设备打满。
   Future<String> downloadAll(String spaceId) async {
-    final targets =
-        pending.where((p) => p.spaceId == spaceId && p.online).toList();
+    final mine = pending.where((p) => p.spaceId == spaceId).toList();
+    return _runDownloads(
+      mine.where((p) => p.online).toList(),
+      offline: mine.where((p) => !p.online).length,
+    );
+  }
+
+  /// 传输页用：不分空间，把当前在线的源都跑一遍。
+  Future<String> downloadAllPending() => _runDownloads(
+        pending.where((p) => p.online).toList(),
+        offline: pending.where((p) => !p.online).length,
+      );
+
+  Future<String> _runDownloads(
+    List<PendingBlob> targets, {
+    required int offline,
+  }) async {
     if (targets.isEmpty) {
-      final offline =
-          pending.where((p) => p.spaceId == spaceId && !p.online).length;
       return offline > 0 ? '源设备都不在线，$offline 个附件下不了' : '没有待下载的附件';
     }
 
     var ok = 0;
     String? firstError;
     for (final t in targets) {
-      final msg = await fetchByHash(spaceId, t.hash, t.origin, t.name);
+      final msg = await fetchByHash(t.spaceId, t.hash, t.origin, t.name);
       if (msg.startsWith('已下载')) {
         ok++;
       } else {

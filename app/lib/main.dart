@@ -1,7 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'controller.dart';
-import 'screens/home_screen.dart';
+import 'screens/shell.dart';
 import 'theme.dart';
 
 void main() {
@@ -41,7 +41,7 @@ class _CozyLinkAppState extends State<CozyLinkApp> {
       darkTheme: cozyDark(),
       home: ListenableBuilder(
         listenable: _state,
-        builder: (context, _) => HomeScreen(state: _state),
+        builder: (context, _) => CozyShell(state: _state),
       ),
     );
   }

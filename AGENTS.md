@@ -23,6 +23,9 @@
 | 9 | 许可证 Apache-2.0 | 已确认 |
 | 10 | 1:1 私聊 = 双人空间（随机长码，不展示） | 复用一套协议 |
 
+**界面约定（2026-12-06 起）**：颜色只从 `app/lib/theme.dart` 的 `CozyTokens` 取，禁止写死 `Color(0x…)`；
+列表页一律 `reverse: true` 贴底；断点常量只有一个 `kBreakDesktop = 900`。
+
 ## 3. 技术栈（已定稿，别再选型）
 
 Flutter 3.50 UI（dart:ffi，无 codegen）｜ Rust 1.100 核心（cdylib + 手写 C ABI/JSON）｜ tokio ｜ **TCP + TLS 1.3**（不是 QUIC，后端用 `ring` 非 aws-lc-rs）｜ mDNS（mdns-sd）｜ protobuf(prost) ｜ SQLite(rusqlite, WAL, FTS5 trigram) ｜ BLAKE3 ｜ XChaCha20-Poly1305 ｜ Ed25519
@@ -52,6 +55,11 @@ Flutter 3.50 UI（dart:ffi，无 codegen）｜ Rust 1.100 核心（cdylib + 手�
 - 手动同步会记住对端地址（`_rememberPeer`），同步完立刻能下载附件
 - 传输可见：`transfer.progress`（200ms 限流）+ 卡片进度条 + 会话页「下载全部」按待下载计数打角标；
   中断的传输在清单里显示"可续传"，点「继续」接着传
+- 界面外壳（UI-C）：`screens/shell.dart` 按 900 断点分叉 —— 桌面三栏（导轨 64 自绘 + 空间列表 292 +
+  会话 + 右栏 300「概览/待收/设备」）/ 手机单栈（`NavigationBar` 58 + 四页签，会话页推路由、不显示导航）；
+  `screens/transfer_screen.dart`（待收清单 + 续传 + 全部下载）、`devices_screen.dart`（只读，
+  重命名/撤销授权要等权限事件模型）、`settings_screen.dart`（保活开关/端口/关于）、
+  `join_screen.dart`（输码整页，替换原对话框）、`space_list.dart`（两端共用的空间列表 + 码牌 + 复制）
 - 时间线模型：`app/lib/timeline.dart` 的 `sealed TimelineItem { MsgItem | SegmentItem }`；
   段分隔条按 segment_id 分组自动生成（第一段不出），文案带设备名/起始时间/条数，琥珀底。
   引擎 `message_json` 增补 `segment_id` + `segment_start_ts`（库里 segment 表已有，纯加字段）
@@ -270,6 +278,7 @@ B 是语义层改动，搜索/上下文/未读都要按它索引，越晚越贵�
 - 2026-12-06 blurhash 占位：源离线时显示模糊预览（4×3 分量，Dart 手写解码器 + 冒烟往返自检）；老库自动补列；59 tests
 - 2026-12-06 全文搜索（FTS trigram + LIKE 兜底，含文件名）+ 会话页搜索态与上下文弹窗；CLI 新增 `say`；修"打开会话不贴底"；64 tests
 - 2026-12-06 界面设计 v1 入库（`docs/ui/`）：落地顺序定为 UI-A 主题 → UI-B 时间线模型（M1）→ UI-C 断点分叉（M2）；设备/设置页先补需求
+- 2026-12-06 UI-C 断点分叉：桌面三栏 / 手机单栈 + 传输页 + 设备页 + 设置页 + 输码整页；桌面默认选中首个空间
 - 2026-12-06 UI-B 时间线模型：段分隔成为列表项（`TimelineItem`），引擎补 segment 字段；会话列表改 reverse 贴底；65 tests
 - 2026-12-06 UI-A 主题基线：`theme.dart` 令牌 + 深浅两套；气泡/状态色/FAB/SnackBar 对齐设计，模拟器深浅各验一遍
 
