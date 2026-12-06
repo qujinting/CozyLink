@@ -81,6 +81,8 @@ class Message {
     this.thumbHash,
     this.thumbPath,
     this.blurhash = '',
+    this.segmentId = '',
+    this.segmentStartTs = 0,
   });
 
   final String eventId;
@@ -103,6 +105,13 @@ class Message {
   final String? thumbHash;
   /// 缩略图已在本机时的路径
   final String? thumbPath;
+
+  /// 所属段（hex）。同一段的消息是同一台设备在一次独立记录里写的，
+  /// 界面靠它画分隔条，不靠时间戳猜。
+  final String segmentId;
+
+  /// 段起始时间（ms）
+  final int segmentStartTs;
 
   /// 图片的模糊预览（blurhash）；缩略图没到手时先显示它
   final String blurhash;
@@ -139,6 +148,8 @@ class Message {
         thumbHash: j['thumb_hash'] as String?,
         thumbPath: j['thumb_path'] as String?,
         blurhash: j['blurhash'] as String? ?? '',
+        segmentId: j['segment_id'] as String? ?? '',
+        segmentStartTs: j['segment_start_ts'] as int? ?? 0,
       );
 }
 
@@ -209,6 +220,20 @@ class AppState extends ChangeNotifier {
   bool started = false;
   int port = 0;
   String deviceId = '';
+  /// 设备 id → 人话。知道名字用名字，不知道就用前 6 位 hex（段分隔条要用）。
+  ///
+  /// "上次连接 xxxx" 是引擎给"连过但当前不在线"的对端起的占位名，
+  /// 当名字用会读成"以下为「上次连接 73e3」独立记录"，所以这里当没有名字。
+  String labelForDevice(String hex) {
+    for (final p in peers) {
+      if (p.deviceId == hex && p.name.isNotEmpty && !p.name.startsWith('上次连接')) {
+        return p.name;
+      }
+    }
+    if (hex == deviceId) return deviceName.isEmpty ? '我' : deviceName;
+    return hex.length <= 6 ? hex : '${hex.substring(0, 6)}…';
+  }
+
   String deviceName = '';
   String platform = '';
 

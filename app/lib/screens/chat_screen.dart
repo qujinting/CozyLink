@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import '../blurhash.dart';
 import '../controller.dart';
 import '../theme.dart';
+import '../timeline.dart';
 
 /// 会话页：消息列表 + 输入框 + 手动同步。
 ///
@@ -179,23 +180,13 @@ class _ChatScreenState extends State<ChatScreen> {
     setState(() {});
   }
 
-  void _scrollToBottom() {
+  /// 贴底。列表是 `reverse: true` 的，offset 0 就是最新那条，
+  /// 所以这里只跳 0 —— 图片异步解码把列表撑高也不会把用户顶跑。
+  void _pinToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!_scroll.hasClients) return;
-      _scroll.jumpTo(_scroll.position.maxScrollExtent);
+      _scroll.jumpTo(0);
     });
-  }
-
-  /// 贴底：图片是异步解码的，缩略图一到位列表高度就变，一次 jumpTo 会被顶回去。
-  /// 所以连做几次（首帧、解码后、布局稳定后），只为了让用户落在最新消息上。
-  void _pinToBottom() {
-    _scrollToBottom();
-    for (final ms in const [120, 400, 900]) {
-      Future<void>.delayed(Duration(milliseconds: ms), () {
-        if (!mounted || !_scroll.hasClients) return;
-        _scroll.jumpTo(_scroll.position.maxScrollExtent);
-      });
-    }
   }
 
   /// 选文件 → 发出去。文件实体留在本机，对端按需回源。
@@ -232,6 +223,7 @@ class _ChatScreenState extends State<ChatScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final msgs = widget.state.cached(widget.space.id);
+    final items = buildTimeline(msgs, me: widget.state.deviceId);
     final peers = widget.state.peerCountFor(widget.space.id);
 
     return Scaffold(
@@ -241,7 +233,7 @@ class _ChatScreenState extends State<ChatScreen> {
           Expanded(
             child: _searching
                 ? _resultList(theme)
-                : (msgs.isEmpty ? _empty(theme) : _timeline(msgs)),
+                : (items.isEmpty ? _empty(theme) : _timeline(items)),
           ),
           // 搜索时不显示输入区：这时候用户是在找，不是在写
           if (!_searching) _composer(),
@@ -336,17 +328,55 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
       );
 
-  Widget _timeline(List<Message> msgs) => ListView.builder(
+  Widget _timeline(List<TimelineItem> items) => ListView.builder(
         controller: _scroll,
+        // 从底部往上排：offset 0 永远是"最新"，附件卡/缩略图后加载撑高不会让视图跑偏
+        reverse: true,
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        itemCount: msgs.length,
-        itemBuilder: (context, i) => _Bubble(
-          message: msgs[i],
-          mine: msgs[i].sender == widget.state.deviceId,
-          state: widget.state,
-          spaceId: widget.space.id,
-        ),
+        itemCount: items.length,
+        itemBuilder: (context, i) {
+          // reverse 是从末尾开始要元素，这里换算回时间线顺序
+          final it = items[items.length - 1 - i];
+          return switch (it) {
+            SegmentItem() => _segmentRow(Theme.of(context), it),
+            MsgItem() => _Bubble(
+                message: it.message,
+                mine: it.mine,
+                state: widget.state,
+                spaceId: widget.space.id,
+              ),
+          };
+        },
       );
+
+  /// 段分隔条：两段独立记录之间的接缝。
+  /// 琥珀色是有意的——它表示"这里不是发生过的对话，是两段记录被拼起来"。
+  Widget _segmentRow(ThemeData theme, SegmentItem seg) {
+    final t = CozyTokens.of(context);
+    final who = widget.state.labelForDevice(seg.device);
+    final at = DateTime.fromMillisecondsSinceEpoch(seg.startAt);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 14),
+      child: Row(
+        children: [
+          const Expanded(child: Divider()),
+          Container(
+            margin: const EdgeInsets.symmetric(horizontal: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+            decoration: BoxDecoration(
+              color: t.amberSoft,
+              borderRadius: BorderRadius.circular(CozyRadius.xs),
+            ),
+            child: Text(
+              '以下为「$who」在 ${at.month}-${at.day} ${_two(at.hour)}:${_two(at.minute)} 独立记录 · ${seg.count} 条',
+              style: theme.textTheme.labelSmall?.copyWith(color: t.amberInk),
+            ),
+          ),
+          const Expanded(child: Divider()),
+        ],
+      ),
+    );
+  }
 
   Widget _resultList(ThemeData theme) {
     if (_find.text.trim().isEmpty) {

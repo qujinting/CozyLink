@@ -449,6 +449,81 @@ mod tests {
         e.close();
     }
 
+    /// 时间线要能告诉界面"这里有两条独立记录"：seg_id 不同、各自的 start_ts 有值
+    #[test]
+    fn timeline_exposes_segment_boundaries() {
+        let (txa, mut rxa) = tokio::sync::mpsc::unbounded_channel();
+        let (txb, mut rxb) = tokio::sync::mpsc::unbounded_channel();
+        let a = Engine::open_with_sink_for_test(&serde_json::json!({ "db": tmp_db("seg-a") }), txa)
+            .unwrap();
+        let b = Engine::open_with_sink_for_test(&serde_json::json!({ "db": tmp_db("seg-b") }), txb)
+            .unwrap();
+
+        let sid = call(
+            &a,
+            &mut rxa,
+            serde_json::json!({"method":"space.add","params":{"code":"K7M9-XD4B","name":"段"}}),
+        )["result"]["space_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        call(
+            &a,
+            &mut rxa,
+            serde_json::json!({"method":"message.send","params":{"space":sid,"text":"A 写的"}}),
+        );
+        let port = call(
+            &a,
+            &mut rxa,
+            serde_json::json!({"method":"engine.start","params":{"port":0}}),
+        )["result"]["port"]
+            .as_u64()
+            .unwrap();
+
+        call(
+            &b,
+            &mut rxb,
+            serde_json::json!({"method":"space.add","params":{"code":"K7M9-XD4B"}}),
+        );
+        // B 先在自己的段里写一条，再去同步：两台设备各自独立记录 → 两条段
+        call(
+            &b,
+            &mut rxb,
+            serde_json::json!({"method":"message.send","params":{"space":sid,"text":"B 写的"}}),
+        );
+        call(
+            &b,
+            &mut rxb,
+            serde_json::json!({"method":"peer.sync","params":{"addr":format!("127.0.0.1:{port}")}}),
+        );
+
+        let list = call(
+            &b,
+            &mut rxb,
+            serde_json::json!({"method":"message.list","params":{"space":sid,"limit":20}}),
+        );
+        let rows = list["result"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "{list}");
+
+        let mut segs: Vec<String> = Vec::new();
+        for r in rows {
+            let seg = r["segment_id"].as_str().unwrap_or_default();
+            assert!(!seg.is_empty(), "每条消息都要带 segment_id：{r}");
+            assert!(
+                r["segment_start_ts"].as_i64().unwrap_or(0) > 0,
+                "段起始时间必须有值：{r}"
+            );
+            if !segs.contains(&seg.to_string()) {
+                segs.push(seg.to_string());
+            }
+        }
+        assert_eq!(segs.len(), 2, "两台设备各自成段，界面才能画出分隔条：{list}");
+
+        a.close();
+        b.close();
+    }
+
     // ---------- 真实 C ABI 冒烟：模拟 Dart 那边的调用方式 ----------
     static COLLECTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
     static WAKE: Mutex<Option<std_mpsc::Sender<String>>> = Mutex::new(None);

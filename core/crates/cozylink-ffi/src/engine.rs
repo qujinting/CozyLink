@@ -344,6 +344,9 @@ fn message_json(m: &cozylink_core::app::MessageView) -> Value {
         "thumb_hash": m.thumb_hash.as_ref().map(hex::encode),
         "thumb_path": m.thumb_path,
         "blurhash": m.blurhash,
+        // 段信息：界面拿它画"以下为 X 在 T 独立记录"的分隔条
+        "segment_id": m.segment_id,
+        "segment_start_ts": m.segment_start_ts,
     })
 }
 

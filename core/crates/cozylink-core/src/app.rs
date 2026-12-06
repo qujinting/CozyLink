@@ -49,6 +49,11 @@ pub struct MessageView {
     pub thumb_path: Option<String>,
     /// 图片的模糊预览（blurhash）：缩略图还没到手时先显示这个
     pub blurhash: String,
+    // ---- 段信息：界面靠它画"以下为 X 独立记录"的分隔条 ----
+    /// 所属段（hex）
+    pub segment_id: String,
+    /// 段起始时间；同一段内的消息共享，分隔条用它显示"从哪天开始"
+    pub segment_start_ts: i64,
 }
 
 pub struct Service {
@@ -218,6 +223,12 @@ impl Service {
             thumb_hash: None,
             thumb_path: None,
             blurhash: String::new(),
+            segment_id: hex::encode(&ev.segment_id),
+            // 刚写入的段一定存在；查不到就退回本条时间，别让界面因为查库失败而空白
+            segment_start_ts: self
+                .store
+                .segment_start_ts(&ev.segment_id)?
+                .unwrap_or(ev.ts_ms),
         })
     }
 
@@ -354,6 +365,11 @@ impl Service {
             },
             thumb_path,
             blurhash,
+            segment_id: hex::encode(&ev.segment_id),
+            segment_start_ts: self
+                .store
+                .segment_start_ts(&ev.segment_id)?
+                .unwrap_or(ev.ts_ms),
         })
     }
 
@@ -436,6 +452,8 @@ impl Service {
                 thumb_hash: r.thumb_hash,
                 thumb_path: None,
                 blurhash: r.blurhash,
+                segment_id: hex::encode(&r.segment_id),
+                segment_start_ts: r.segment_start_ts,
             })
             .collect::<Vec<_>>();
 
@@ -480,6 +498,8 @@ impl Service {
                 thumb_hash: r.thumb_hash,
                 thumb_path: None,
                 blurhash: r.blurhash,
+                segment_id: hex::encode(&r.segment_id),
+                segment_start_ts: r.segment_start_ts,
             })
             .collect();
         // 附件是否在手：界面上要区分"能直接打开"和"还得回源"

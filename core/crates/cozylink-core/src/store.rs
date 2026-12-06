@@ -399,6 +399,18 @@ impl Store {
         Ok(rows)
     }
 
+    /// 段的起始时间（界面用它画"以下为 X 在 T 独立记录"）。段不存在时返回 None。
+    pub fn segment_start_ts(&self, segment_id: &[u8]) -> Result<Option<i64>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT start_ts FROM segment WHERE id = ?1")?;
+        let mut rows = stmt.query(params![segment_id])?;
+        Ok(match rows.next()? {
+            Some(r) => Some(r.get(0)?),
+            None => None,
+        })
+    }
+
     pub fn segment_count(&self, space_id: &[u8]) -> Result<i64> {
         let n = self.conn.query_row(
             "SELECT count(*) FROM segment WHERE space_id = ?1",
