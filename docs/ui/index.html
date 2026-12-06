@@ -1,0 +1,695 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>CozyLink · 界面设计规范</title>
+<link rel="stylesheet" href="tokens.css" />
+<style>
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 0 28px; }
+
+  /* 头部 */
+  .doc-head { padding: 54px 0 38px; }
+  .crumb {
+    font-size: 10.5px; font-weight: 700; letter-spacing: .16em;
+    text-transform: uppercase; color: var(--ink-4);
+  }
+  .doc-head h1 {
+    font-family: var(--f-serif); font-size: 40px; font-weight: 600;
+    letter-spacing: .01em; line-height: 1.25; margin-top: 12px;
+  }
+  .lede {
+    max-width: 620px; margin-top: 14px;
+    font-size: 13.5px; line-height: 1.85; color: var(--ink-3);
+  }
+  .lede b { color: var(--ink-2); font-weight: 600; }
+  .doc-links { display: flex; gap: 8px; margin-top: 22px; flex-wrap: wrap; }
+  .doc-links .btn { height: 36px; }
+
+  /* 吸顶导航 */
+  .nav {
+    position: sticky; top: 0; z-index: 30;
+    background: color-mix(in srgb, var(--paper) 90%, transparent);
+    backdrop-filter: blur(14px);
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+  }
+  .nav .wrap { display: flex; gap: 18px; height: 44px; align-items: center; overflow-x: auto; }
+  .nav a {
+    font-size: 12px; color: var(--ink-3); text-decoration: none; white-space: nowrap;
+    padding: 2px 0; border-bottom: 1px solid transparent;
+  }
+  .nav a:hover { color: var(--ink); border-bottom-color: var(--line-2); }
+  .nav .spacer { flex: 1; }
+
+  section { padding: 42px 0 46px; border-bottom: 1px solid var(--line); }
+  section:last-of-type { border-bottom: 0; }
+  .sec-head { display: flex; gap: 14px; align-items: baseline; margin-bottom: 8px; }
+  .sec-num { font-family: var(--f-mono); font-size: 11px; color: var(--moss); flex: none; }
+  h2 { font-family: var(--f-serif); font-size: 23px; font-weight: 600; letter-spacing: .01em; }
+  .sec-sub {
+    margin: 0 0 24px 40px; font-size: 12.5px; line-height: 1.8; color: var(--ink-3); max-width: 660px;
+  }
+  h3 { font-size: 12px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--ink-4); margin: 26px 0 10px; }
+
+  .grid { display: grid; gap: 10px; }
+  .g2 { grid-template-columns: repeat(2, 1fr); }
+  .g3 { grid-template-columns: repeat(3, 1fr); }
+  .g4 { grid-template-columns: repeat(4, 1fr); }
+  @media (max-width: 880px) { .g2, .g3, .g4 { grid-template-columns: 1fr; } }
+
+  .card {
+    background: var(--surface); border: 1px solid var(--line);
+    border-radius: var(--r-md); padding: 16px; box-shadow: var(--shadow-1);
+  }
+
+  /* 主张 */
+  .principle .n {
+    font-family: var(--f-mono); font-size: 10.5px; color: var(--moss); letter-spacing: .1em;
+  }
+  .principle h4 {
+    font-family: var(--f-serif); font-size: 16px; font-weight: 600; margin: 7px 0 6px;
+  }
+  .principle p { font-size: 12px; line-height: 1.75; color: var(--ink-3); }
+  .dont {
+    margin-top: 12px; display: flex; gap: 10px; flex-wrap: wrap;
+    font-size: 11.5px; color: var(--ink-3);
+  }
+  .dont span {
+    padding: 4px 9px; border-radius: 99px; border: 1px dashed var(--line-2); background: var(--sunken);
+  }
+
+  /* 色板 */
+  .swatch {
+    border: 1px solid var(--line); border-radius: var(--r-md); overflow: hidden; background: var(--surface);
+  }
+  .swatch .c { height: 54px; border-bottom: 1px solid var(--line); box-shadow: inset 0 0 0 1px rgba(0,0,0,.05); }
+  .swatch .b { padding: 9px 11px 10px; }
+  .swatch .nm { font-size: 11.5px; font-weight: 600; }
+  .swatch .hx { font-family: var(--f-mono); font-size: 10px; color: var(--ink-3); margin-top: 1px; }
+  .swatch .us { font-size: 10.5px; color: var(--ink-4); margin-top: 5px; line-height: 1.45; }
+  .swatch .rt {
+    font-family: var(--f-mono); font-size: 9.5px; color: var(--moss);
+    margin-top: 5px; display: inline-block; background: var(--moss-tint);
+    padding: 1px 5px; border-radius: 4px;
+  }
+
+  /* 字体 */
+  .type-row {
+    display: grid; grid-template-columns: 150px 1fr; gap: 18px;
+    align-items: baseline; padding: 13px 0; border-bottom: 1px dashed var(--line);
+  }
+  .type-row:last-child { border-bottom: 0; }
+  .type-meta { font-size: 10.5px; color: var(--ink-4); line-height: 1.7; }
+  .type-meta .mono { color: var(--ink-3); display: block; }
+  .type-sample { line-height: 1.35; }
+
+  /* 尺度 */
+  .scale-row {
+    display: flex; align-items: center; gap: 12px;
+    padding: 5px 0; font-size: 11px; color: var(--ink-3);
+  }
+  .scale-row .k { font-family: var(--f-mono); width: 34px; flex: none; color: var(--ink-4); }
+  .scale-row .bar-demo { height: 8px; border-radius: 2px; background: var(--moss-soft); border: 1px solid var(--moss); }
+  .scale-row .u { color: var(--ink-4); font-size: 10.5px; }
+
+  .radius-demo { display: flex; gap: 10px; }
+  .radius-demo > div {
+    flex: 1; height: 56px; background: var(--sunken); border: 1px solid var(--line-2);
+    display: grid; place-items: center; font-family: var(--f-mono); font-size: 10px; color: var(--ink-3);
+  }
+
+  /* 组件展示 */
+  .demo {
+    background: var(--sunken); border: 1px solid var(--line);
+    border-radius: var(--r-md); padding: 16px; display: flex; flex-wrap: wrap;
+    gap: 10px; align-items: center;
+  }
+  .demo--col { flex-direction: column; align-items: stretch; }
+  .demo-label {
+    font-size: 10.5px; color: var(--ink-4); margin-bottom: 7px; display: block;
+    font-family: var(--f-mono); letter-spacing: .02em;
+  }
+
+  /* 消息演示 */
+  .mini-msg { display: flex; flex-direction: column; flex: none; width: 300px; }
+  .mini-msg.mine { align-items: flex-end; }
+  .mini-msg .au { font-size: 10px; color: var(--ink-4); margin: 0 0 4px 2px; }
+  .mini-bubble {
+    width: 300px; padding: 8px 12px 6px; font-size: 13px; line-height: 1.6;
+    background: var(--surface); border: 1px solid var(--line);
+    border-radius: 4px 14px 14px 14px; box-shadow: var(--shadow-1);
+  }
+  .mini-bubble.mine { background: var(--moss-soft); border-color: transparent; color: var(--moss-ink); border-radius: 14px 4px 14px 14px; box-shadow: none; }
+  .mini-bubble .mt { font-family: var(--f-mono); font-size: 9px; color: var(--ink-4); text-align: right; margin-top: 2px; }
+  .mini-bubble.mine .mt { color: var(--moss); opacity: .75; }
+
+  /* 附件卡（与两端原型同一套结构） */
+  .att-card {
+    padding: 11px 12px 10px; background: var(--surface);
+    border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow-1);
+  }
+  .att-row { display: flex; align-items: center; gap: 10px; }
+  .att-main { min-width: 0; flex: 1; }
+  .att-name {
+    font-size: 13px; font-weight: 600; color: var(--ink);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .att-meta { font-size: 10.5px; color: var(--ink-3); margin-top: 2px; }
+  .att-meta .mono { font-size: 10px; }
+  .att-progress { margin-top: 9px; }
+  .att-progress .line {
+    display: flex; justify-content: space-between;
+    font-family: var(--f-mono); font-size: 9.5px; color: var(--amber-ink); margin-bottom: 4px;
+  }
+
+  /* 表 */
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th {
+    text-align: left; font-size: 10px; font-weight: 700; letter-spacing: .1em;
+    text-transform: uppercase; color: var(--ink-4); padding: 0 10px 8px 0;
+    border-bottom: 1px solid var(--line-2);
+  }
+  td { padding: 10px 10px 10px 0; border-bottom: 1px solid var(--line); vertical-align: top; line-height: 1.6; }
+  td.mono { font-size: 10.5px; color: var(--ink-3); white-space: nowrap; }
+  td .sw-dot { display: inline-block; width: 7px; height: 7px; border-radius: 99px; margin-right: 6px; vertical-align: 1px; }
+
+  pre {
+    margin: 0; padding: 16px 18px; border-radius: var(--r-md);
+    background: #141c19; color: #d8e2db; overflow-x: auto;
+    font-family: var(--f-mono); font-size: 11.5px; line-height: 1.75;
+    border: 1px solid #26312c;
+  }
+  pre .c { color: #7e9188; }
+  pre .k { color: #9ed3b5; }
+  pre .s { color: #e0c08a; }
+
+  .file-list { display: flex; flex-direction: column; gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: var(--r-md); overflow: hidden; }
+  .file-row { background: var(--surface); padding: 10px 13px; display: flex; gap: 12px; align-items: baseline; }
+  .file-row .p { font-family: var(--f-mono); font-size: 11.5px; color: var(--ink-2); width: 150px; flex: none; }
+  .file-row .d { font-size: 11.5px; color: var(--ink-3); }
+
+  footer { padding: 30px 0 60px; font-size: 11px; color: var(--ink-4); }
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2.2"/><path d="M15 5.8A1.8 1.8 0 0 0 13.2 4H5.8A1.8 1.8 0 0 0 4 5.8v7.4A1.8 1.8 0 0 0 5.8 15"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7.8v4.6l3 1.9"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3.5h7.2L18 8.3v12.2H6z"/><path d="M13.2 3.5v4.8H18"/></symbol>
+    <symbol id="i-zip" viewBox="0 0 24 24"><path d="M6 3.5h7.2L18 8.3v12.2H6z"/><path d="M13.2 3.5v4.8H18"/><path d="M11 3.5v2M11 7.5v2M11 11.5v2"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2.4"/><circle cx="8.8" cy="9.8" r="1.5"/><path d="m4 16.5 4.4-4.4 3.3 3.3 3.1-3.1 4.2 4.2"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3.5 5.5 6v6c0 4 2.8 7 6.5 8.5 3.7-1.5 6.5-4.5 6.5-8.5V6L12 3.5Z"/><path d="m9.2 11.8 2 2 3.6-3.6"/></symbol>
+  </defs>
+</svg>
+
+<header class="doc-head">
+  <div class="wrap">
+    <div class="crumb">CozyLink · docs/ui · v1</div>
+    <h1>小窝互联 · 界面设计</h1>
+    <p class="lede">
+      这不是一个聊天软件，是<b>一本放在局域网里的共用账本</b>。界面要回答三个问题：
+      我这几台设备<b>对上账了吗</b>、<b>还差什么</b>、<b>去哪儿拿</b>。
+      所以设计上把「段」「同步时间」「附件来源」当成一等公民，而不是把气泡做得更漂亮。
+    </p>
+    <div class="doc-links">
+      <a class="btn btn--primary" href="desktop.html">桌面端原型 · 1360×840</a>
+      <a class="btn btn--ghost" href="mobile.html">手机端原型 · 390×844</a>
+      <button class="btn btn--quiet" id="themeBtn">切换深色</button>
+    </div>
+  </div>
+</header>
+
+<nav class="nav">
+  <div class="wrap">
+    <a href="#p">主张</a>
+    <a href="#color">色彩</a>
+    <a href="#type">字体</a>
+    <a href="#scale">尺度</a>
+    <a href="#comp">组件</a>
+    <a href="#state">状态语义</a>
+    <a href="#platform">两端差异</a>
+    <a href="#flutter">落地</a>
+    <span class="spacer"></span>
+    <a href="desktop.html">桌面端 →</a>
+    <a href="mobile.html">手机端 →</a>
+  </div>
+</nav>
+
+<main class="wrap">
+
+  <!-- 01 主张 -->
+  <section id="p">
+    <div class="sec-head"><span class="sec-num">01</span><h2>设计主张</h2></div>
+    <p class="sec-sub">四条规则，后面所有像素都由它们推出来。冲突时按序号优先级取舍。</p>
+
+    <div class="grid g2">
+      <div class="card principle">
+        <div class="n">01</div>
+        <h4>账本，不是聊天室</h4>
+        <p>消息是「记录」，不是「对话」。段分隔条、同步时间、来源设备，比气泡尾巴和已读回执重要得多。不做「正在输入」，不做在线绿点。</p>
+      </div>
+      <div class="card principle">
+        <div class="n">02</div>
+        <h4>离线是常态，不是错误</h4>
+        <p>对端不在线用灰，只有「确定失败 / 源文件已不存在」才用砖红。每一条不可用的状态，都必须同时给出下一步动作或等待条件。</p>
+      </div>
+      <div class="card principle">
+        <div class="n">03</div>
+        <h4>一个码就是全部</h4>
+        <p>邀请码常驻可见、可复制，不藏在设置里；没有「建群 / 入群」两套流程。码的强度必须当场看见，因为它同时是密钥。</p>
+      </div>
+      <div class="card principle">
+        <div class="n">04</div>
+        <h4>纸与墨</h4>
+        <p>暖纸底、1px 细描边、极低阴影。长时间盯着不刺眼，也和大厂 IM 的玻璃拟态拉开距离。动效只保留 150ms 的状态反馈。</p>
+      </div>
+    </div>
+
+    <div class="dont">
+      <span>不做：绿色在线点</span>
+      <span>不做：已读 / 正在输入</span>
+      <span>不做：渐变按钮与毛玻璃</span>
+      <span>不做：空态插画</span>
+      <span>不做：红点催办</span>
+    </div>
+  </section>
+
+  <!-- 02 色彩 -->
+  <section id="color">
+    <div class="sec-head"><span class="sec-num">02</span><h2>色彩</h2></div>
+    <p class="sec-sub">
+      一套色只承担一个语义。正文三级 + 非文本一级，全部通过 WCAG AA；
+      主色取苔绿而非科技蓝，是为了「安静、可信、不催你」。
+    </p>
+
+    <h3>纸与墨</h3>
+    <div class="grid g4">
+      <div class="swatch"><div class="c" style="background:#F4F1E9"></div><div class="b"><div class="nm">纸 paper</div><div class="hx">#F4F1E9</div><div class="us">应用底色、消息流画布</div></div></div>
+      <div class="swatch"><div class="c" style="background:#FFFFFF"></div><div class="b"><div class="nm">面 surface</div><div class="hx">#FFFFFF</div><div class="us">卡片、气泡、导航栏</div></div></div>
+      <div class="swatch"><div class="c" style="background:#FAF8F2"></div><div class="b"><div class="nm">凹 sunken</div><div class="hx">#FAF8F2</div><div class="us">输入框、码牌、hover</div></div></div>
+      <div class="swatch"><div class="c" style="background:#E7E2D6"></div><div class="b"><div class="nm">线 line</div><div class="hx">#E7E2D6</div><div class="us">1px 分隔，不做装饰</div></div></div>
+      <div class="swatch"><div class="c" style="background:#17211D"></div><div class="b"><div class="nm">墨 ink</div><div class="hx">#17211D</div><div class="us">正文、标题</div><div class="rt">15.2:1</div></div></div>
+      <div class="swatch"><div class="c" style="background:#3B4843"></div><div class="b"><div class="nm">墨 2</div><div class="hx">#3B4843</div><div class="us">次级正文、列表标题</div><div class="rt">9.0:1</div></div></div>
+      <div class="swatch"><div class="c" style="background:#56645D"></div><div class="b"><div class="nm">墨 3</div><div class="hx">#56645D</div><div class="us">元信息、说明、时间</div><div class="rt">5.6:1</div></div></div>
+      <div class="swatch"><div class="c" style="background:#62706A"></div><div class="b"><div class="nm">墨 4</div><div class="hx">#62706A</div><div class="us">占位符、极弱提示</div><div class="rt">4.6:1</div></div></div>
+    </div>
+
+    <h3>语义色</h3>
+    <div class="grid g4">
+      <div class="swatch"><div class="c" style="background:#2F5B4C"></div><div class="b"><div class="nm">苔绿 moss</div><div class="hx">#2F5B4C</div><div class="us">主操作、已同步、可点</div><div class="rt">7.7:1</div></div></div>
+      <div class="swatch"><div class="c" style="background:#E6EFE9"></div><div class="b"><div class="nm">苔绿淡</div><div class="hx">#E6EFE9</div><div class="us">自己的气泡、选中态</div></div></div>
+      <div class="swatch"><div class="c" style="background:#B0702C"></div><div class="b"><div class="nm">琥珀 amber</div><div class="hx">#B0702C</div><div class="us">待办、进度、可续传</div></div></div>
+      <div class="swatch"><div class="c" style="background:#F9EBD8"></div><div class="b"><div class="nm">琥珀淡</div><div class="hx">#F9EBD8</div><div class="us">待收徽标、警示块底</div></div></div>
+      <div class="swatch"><div class="c" style="background:#A6483C"></div><div class="b"><div class="nm">砖红 brick</div><div class="hx">#A6483C</div><div class="us">失败、源文件缺失</div><div class="rt">5.8:1</div></div></div>
+      <div class="swatch"><div class="c" style="background:#5E6C76"></div><div class="b"><div class="nm">石灰 slate</div><div class="hx">#5E6C76</div><div class="us">离线、不可达、等待</div><div class="rt">4.8:1</div></div></div>
+      <div class="swatch"><div class="c" style="background:#EDF0F1"></div><div class="b"><div class="nm">石灰淡</div><div class="hx">#EDF0F1</div><div class="us">未知类型文件底座</div></div></div>
+      <div class="swatch"><div class="c" style="background:linear-gradient(135deg,#F4F1E9 50%,#0E1412 50%)"></div><div class="b"><div class="nm">深色</div><div class="hx">#0E1412 / #EEF1EC</div><div class="us">同语义换值，不换含义</div></div></div>
+    </div>
+  </section>
+
+  <!-- 03 字体 -->
+  <section id="type">
+    <div class="sec-head"><span class="sec-num">03</span><h2>字体</h2></div>
+    <p class="sec-sub">
+      中文衬线只用于「空间名 / 页面标题」，制造印刷账本感；正文走系统无衬线，保证小字清晰；
+      码、时间、大小、哈希一律等宽 + 表格数字，避免跳动。
+    </p>
+
+    <div class="type-row">
+      <div class="type-meta"><span class="mono">40 / 600 · serif</span>仅规范页大标题</div>
+      <div class="type-sample serif" style="font-size:40px">小窝互联</div>
+    </div>
+    <div class="type-row">
+      <div class="type-meta"><span class="mono">21–25 / 600 · serif</span>手机页标题、输码页</div>
+      <div class="type-sample serif" style="font-size:24px">输入邀请码</div>
+    </div>
+    <div class="type-row">
+      <div class="type-meta"><span class="mono">16–17 / 600 · serif</span>会话标题、空间名</div>
+      <div class="type-sample serif" style="font-size:17px">家里 · 照片原图 3 张待收</div>
+    </div>
+    <div class="type-row">
+      <div class="type-meta"><span class="mono">14.5 / 400 · sans</span>消息正文（桌面）</div>
+      <div class="type-sample" style="font-size:14.5px">原图都在我这台，你回来连上就补给你。</div>
+    </div>
+    <div class="type-row">
+      <div class="type-meta"><span class="mono">13.5 / 400 · sans</span>消息正文（手机）</div>
+      <div class="type-sample" style="font-size:13.5px">这条是在高铁上写的，当时没网。</div>
+    </div>
+    <div class="type-row">
+      <div class="type-meta"><span class="mono">13 / 600 · sans</span>按钮、卡片标题</div>
+      <div class="type-sample" style="font-size:13px;font-weight:600">会议纪要-1128.pdf</div>
+    </div>
+    <div class="type-row">
+      <div class="type-meta"><span class="mono">11.5 / 400 · sans</span>元信息、状态说明</div>
+      <div class="type-sample" style="font-size:11.5px;color:var(--ink-3)">2.4 MB · 仅存于源设备 · 源设备「出差本」不在线</div>
+    </div>
+    <div class="type-row">
+      <div class="type-meta"><span class="mono">15 / 600 · mono</span>邀请码，字距 .14em</div>
+      <div class="type-sample mono" style="font-size:15px;font-weight:600;letter-spacing:.14em">K7M9-XD4B</div>
+    </div>
+    <div class="type-row">
+      <div class="type-meta"><span class="mono">10–11 / 500 · mono</span>时间、大小、速率</div>
+      <div class="type-sample mono" style="font-size:10.5px;color:var(--ink-3)">18:24 · 128 MB · 18.2 MB/s · A3F9-C21B</div>
+    </div>
+  </section>
+
+  <!-- 04 尺度 -->
+  <section id="scale">
+    <div class="sec-head"><span class="sec-num">04</span><h2>尺度</h2></div>
+    <p class="sec-sub">4px 基数。圆角克制在 6–16，只有手机外框是 46。阴影只用来表达「浮在纸面上」，不做发光。</p>
+
+    <div class="grid g2" style="gap:26px">
+      <div>
+        <h3 style="margin-top:0">间距</h3>
+        <div class="scale-row"><span class="k">4</span><span class="bar-demo" style="width:4px"></span><span class="u">图标与文字</span></div>
+        <div class="scale-row"><span class="k">8</span><span class="bar-demo" style="width:8px"></span><span class="u">行内元素</span></div>
+        <div class="scale-row"><span class="k">12</span><span class="bar-demo" style="width:12px"></span><span class="u">卡片内边距</span></div>
+        <div class="scale-row"><span class="k">16</span><span class="bar-demo" style="width:16px"></span><span class="u">手机页边距</span></div>
+        <div class="scale-row"><span class="k">22</span><span class="bar-demo" style="width:22px"></span><span class="u">桌面输入区边距</span></div>
+        <div class="scale-row"><span class="k">26</span><span class="bar-demo" style="width:26px"></span><span class="u">消息流内边距</span></div>
+        <div class="scale-row"><span class="k">64</span><span class="bar-demo" style="width:64px"></span><span class="u">桌面导轨宽度</span></div>
+        <div class="scale-row"><span class="k">292</span><span class="bar-demo" style="width:120px"></span><span class="u">空间列表栏</span></div>
+      </div>
+      <div>
+        <h3 style="margin-top:0">圆角</h3>
+        <div class="radius-demo">
+          <div style="border-radius:6px">6 标签</div>
+          <div style="border-radius:10px">10 卡片</div>
+          <div style="border-radius:14px">14 气泡</div>
+        </div>
+        <h3>阴影</h3>
+        <div class="grid" style="gap:10px">
+          <div class="card" style="box-shadow:var(--shadow-1)"><span class="mono" style="font-size:10px;color:var(--ink-4)">shadow-1 · 卡片 / 气泡</span></div>
+          <div class="card" style="box-shadow:var(--shadow-2)"><span class="mono" style="font-size:10px;color:var(--ink-4)">shadow-2 · 浮层 / 对话框</span></div>
+          <div class="card" style="box-shadow:var(--shadow-3)"><span class="mono" style="font-size:10px;color:var(--ink-4)">shadow-3 · 窗口</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 05 组件 -->
+  <section id="comp">
+    <div class="sec-head"><span class="sec-num">05</span><h2>组件</h2></div>
+    <p class="sec-sub">只列会影响语义的组件。所有组件都有 default / hover / focus / disabled 四态，焦点环统一 2px 苔绿。</p>
+
+    <h3 style="margin-top:0">按钮</h3>
+    <div class="demo">
+      <button class="btn btn--primary">进入空间</button>
+      <button class="btn btn--ghost">手填地址</button>
+      <button class="btn btn--quiet">随机生成</button>
+      <button class="btn btn--primary btn--sm">继续</button>
+      <button class="btn btn--ghost btn--sm" disabled>等待源上线</button>
+      <button class="btn btn--quiet btn--sm">取消</button>
+    </div>
+
+    <h3>邀请码牌与强度</h3>
+    <div class="grid g3">
+      <div class="demo demo--col">
+        <div class="code-plate" style="width:100%">
+          <span class="code">K7M9-XD4B</span>
+          <span class="spacer"></span>
+          <button class="icon-btn" style="width:26px;height:26px" title="复制"><svg class="ic sm" style="width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.6"><use href="#i-copy"/></svg></button>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;margin-top:8px">
+          <span class="strength"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span>
+          <span style="font-size:10.5px;color:var(--ink-3)"><b style="color:var(--moss)">推荐</b> · 8 位</span>
+        </div>
+      </div>
+      <div class="demo demo--col">
+        <div class="code-plate" style="width:100%"><span class="code">M2QX-7V8N</span></div>
+        <div style="display:flex;align-items:center;gap:8px;margin-top:8px">
+          <span class="strength is-ok"><i class="on"></i><i class="on"></i><i class="on"></i><i></i></span>
+          <span style="font-size:10.5px;color:var(--ink-3)"><b style="color:var(--amber)">可用</b> · 7 位</span>
+        </div>
+      </div>
+      <div class="demo demo--col">
+        <div class="code-plate" style="width:100%"><span class="code">1234</span></div>
+        <div style="display:flex;align-items:center;gap:8px;margin-top:8px">
+          <span class="strength is-weak"><i class="on"></i><i></i><i></i><i></i></span>
+          <span style="font-size:10.5px;color:var(--brick)"><b>太弱</b> · 局域网内可被穷举</span>
+        </div>
+      </div>
+    </div>
+
+    <h3>消息</h3>
+    <div class="demo" style="gap:26px">
+      <div class="mini-msg">
+        <div class="au">Pixel 7</div>
+        <div class="mini-bubble">到公司了。昨晚那几张照片我这边还没收全。<div class="mt">09:12</div></div>
+      </div>
+      <div class="mini-msg mine">
+        <div class="mini-bubble mine">原图都在我这台，你回来连上就补给你。<div class="mt">已交换 · 09:14</div></div>
+      </div>
+    </div>
+
+    <h3>附件卡 · 四种状态</h3>
+    <div class="grid g2">
+      <div class="demo demo--col">
+        <span class="demo-label">A · 已下载（本机有实体）</span>
+        <div class="att-card" style="width:100%;border-radius:12px">
+          <div class="att-row">
+            <span class="fileglyph fileglyph--image"><svg class="ic" style="width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.6"><use href="#i-image"/></svg></span>
+            <div class="att-main">
+              <div class="att-name">IMG_2041.JPG</div>
+              <div class="att-meta"><span class="mono">3.2 MB</span> · <span style="color:var(--moss)">已下载</span></div>
+            </div>
+            <svg class="ic sm" style="color:var(--moss);width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8"><use href="#i-clock"/></svg>
+          </div>
+        </div>
+      </div>
+
+      <div class="demo demo--col">
+        <span class="demo-label">B · 仅存于源设备（可下载）</span>
+        <div class="att-card" style="width:100%;border-radius:12px">
+          <div class="att-row">
+            <span class="fileglyph fileglyph--doc"><svg class="ic" style="width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.6"><use href="#i-file"/></svg></span>
+            <div class="att-main">
+              <div class="att-name">会议纪要-1128.pdf</div>
+              <div class="att-meta"><span class="mono">2.4 MB</span> · 仅存于源设备</div>
+            </div>
+            <button class="btn btn--ghost btn--sm">下载</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="demo demo--col">
+        <span class="demo-label">C · 传输中 / 可续传</span>
+        <div class="att-card" style="width:100%;border-radius:12px">
+          <div class="att-row">
+            <span class="fileglyph fileglyph--zip"><svg class="ic" style="width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.6"><use href="#i-zip"/></svg></span>
+            <div class="att-main">
+              <div class="att-name">素材包-1128.zip</div>
+              <div class="att-meta"><span class="mono">128 MB</span> · <span style="color:var(--amber-ink)">已传 62%，可续传</span></div>
+            </div>
+            <button class="btn btn--ghost btn--sm">继续</button>
+          </div>
+          <div class="att-progress">
+            <div class="line"><span>79.4 / 128 MB</span><span>18.2 MB/s</span></div>
+            <div class="bar"><i style="width:62%"></i></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="demo demo--col">
+        <span class="demo-label">D · 源离线（灰，不是红）</span>
+        <div class="att-card" style="width:100%;border-radius:12px">
+          <div class="att-row">
+            <span class="fileglyph"><svg class="ic" style="width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.6"><use href="#i-file"/></svg></span>
+            <div class="att-main">
+              <div class="att-name">合同扫描件.pdf</div>
+              <div class="att-meta" style="color:var(--brick)"><span class="mono">8.1 MB</span> · 源设备「出差本」不在线</div>
+            </div>
+            <span class="chip chip--slate"><span class="dot"></span>等待</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <h3>状态标签</h3>
+    <div class="demo">
+      <span class="chip chip--moss"><span class="dot"></span>已同步</span>
+      <span class="chip chip--amber"><span class="dot"></span>待收 3</span>
+      <span class="chip chip--slate"><span class="dot"></span>源离线</span>
+      <span class="chip chip--brick"><span class="dot"></span>源文件缺失</span>
+      <span class="chip chip--line">仅存于源设备</span>
+    </div>
+  </section>
+
+  <!-- 06 状态语义 -->
+  <section id="state">
+    <div class="sec-head"><span class="sec-num">06</span><h2>状态语义</h2></div>
+    <p class="sec-sub">
+      这套产品的界面 70% 的信息量在「状态」上。颜色只做辅助，文案必须自己说清楚「为什么」和「然后呢」。
+    </p>
+    <table>
+      <thead>
+        <tr><th style="width:120px">状态</th><th style="width:78px">色彩</th><th>文案模板</th><th style="width:150px">出现位置</th><th style="width:110px">可做的动作</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>已交换</td><td><span class="sw-dot" style="background:#2F5B4C"></span>苔绿</td><td>已交换 · 09:14</td><td>气泡右下</td><td>无</td></tr>
+        <tr><td>待发送</td><td><span class="sw-dot" style="background:#B0702C"></span>琥珀</td><td>待发送 · 对方不在线，下次相遇自动补齐</td><td>气泡右下</td><td>重试（P1）</td></tr>
+        <tr><td>待下载</td><td><span class="sw-dot" style="background:#B0702C"></span>琥珀</td><td>仅存于源设备 · 2.4 MB</td><td>附件卡</td><td>下载</td></tr>
+        <tr><td>传输中</td><td><span class="sw-dot" style="background:#B0702C"></span>琥珀</td><td>62% · 18.2 MB/s · 79.4/128 MB</td><td>附件卡 + 进度条</td><td>暂停 / 取消</td></tr>
+        <tr><td>可续传</td><td><span class="sw-dot" style="background:#B0702C"></span>琥珀</td><td>已传 62%，可续传</td><td>附件卡</td><td>继续</td></tr>
+        <tr><td>源离线</td><td><span class="sw-dot" style="background:#5E6C76"></span>石灰</td><td>源设备「出差本」不在线，等它上线</td><td>附件卡 / 传输页</td><td>等待（按钮禁用）</td></tr>
+        <tr><td>源文件缺失</td><td><span class="sw-dot" style="background:#A6483C"></span>砖红</td><td>源文件已不存在，需要重新上传</td><td>附件卡</td><td>无</td></tr>
+        <tr><td>下载失败</td><td><span class="sw-dot" style="background:#A6483C"></span>砖红</td><td>下载失败：连接中断，进度已保留</td><td>Toast / 卡片</td><td>重试</td></tr>
+        <tr><td>同步完成</td><td><span class="sw-dot" style="background:#2F5B4C"></span>苔绿</td><td>已同步 2 台：收 3 · 发 0</td><td>Toast / 同步记录</td><td>无</td></tr>
+        <tr><td>没有同码设备</td><td><span class="sw-dot" style="background:#5E6C76"></span>石灰</td><td>没发现同码设备，检查是否在同一 Wi-Fi</td><td>Toast / 顶栏</td><td>手填地址</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 07 两端差异 -->
+  <section id="platform">
+    <div class="sec-head"><span class="sec-num">07</span><h2>两端差异</h2></div>
+    <p class="sec-sub">
+      不是把桌面端缩小，也不是把手机端放大。桌面端有「同时看三样东西」的空间，手机端只有「一件事」。
+    </p>
+    <table>
+      <thead><tr><th style="width:110px">维度</th><th>桌面端 · 1360×840</th><th>手机端 · 390×844</th></tr></thead>
+      <tbody>
+        <tr><td>信息架构</td><td>导轨 + 空间列表 + 会话 + 详情，四栏并置</td><td>单栈页面，底部 4 标签，一次只做一件事</td></tr>
+        <tr><td>空间信息</td><td>右栏常驻（概览 / 待收 / 设备），可收起</td><td>从会话顶栏进入，或底部弹层</td></tr>
+        <tr><td>邀请码</td><td>右栏常驻码牌，一键复制</td><td>全屏输码页，8 格码位 + 强度</td></tr>
+        <tr><td>发文件</td><td>拖入窗口 + 附件按钮 + 剪贴板（P2）</td><td>系统文件选择器（ACTION_OPEN_DOCUMENT）</td></tr>
+        <tr><td>同步</td><td>顶栏按钮，60s 自动重连，记录留在右栏</td><td>下拉刷新 + 顶栏按钮，结果走 Toast</td></tr>
+        <tr><td>待收附件</td><td>右栏清单 + 卡片内联，两处同源</td><td>传输页（含筛选）+ 卡片内联</td></tr>
+        <tr><td>输入</td><td>Enter 发送 / Shift+Enter 换行，输入框常驻</td><td>键盘弹起时输入条贴键盘，发送键固定右侧</td></tr>
+        <tr><td>正文级差</td><td>14.5px，行高 1.62</td><td>13.5px，行高 1.6（390 宽下每行 22–24 字）</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 08 落地 -->
+  <section id="flutter">
+    <div class="sec-head"><span class="sec-num">08</span><h2>落地到 Flutter</h2></div>
+    <p class="sec-sub">
+      项目已定 Flutter 3.50 + Material 3，不引第三方 UI 包。下面是主题与断点的接法，直接替换 <code class="mono" style="font-size:11px">app/lib/main.dart</code> 里的 ThemeData 即可。
+    </p>
+
+    <div class="grid g2" style="gap:14px;align-items:start">
+      <div>
+        <pre><span class="c">// app/lib/theme.dart</span>
+<span class="k">const</span> moss   = Color(0xFF2F5B4C);
+<span class="k">const</span> paper  = Color(0xFFF4F1E9);
+<span class="k">const</span> ink    = Color(0xFF17211D);
+<span class="k">const</span> line   = Color(0xFFE7E2D6);
+<span class="k">const</span> amber  = Color(0xFFB0702C);
+<span class="k">const</span> slate  = Color(0xFF5E6C76);
+<span class="k">const</span> brick  = Color(0xFFA6483C);
+
+ThemeData cozyLight() {
+  <span class="k">final</span> s = ColorScheme.fromSeed(
+    seedColor: moss,
+    brightness: Brightness.light,
+  ).copyWith(
+    primary: moss,
+    onPrimary: Colors.white,
+    surface: Colors.white,
+    onSurface: ink,
+    outlineVariant: line,
+  );
+  <span class="k">return</span> ThemeData(
+    useMaterial3: <span class="k">true</span>,
+    colorScheme: s,
+    scaffoldBackgroundColor: paper,
+    fontFamilyFallback: <span class="k">const</span> [
+      <span class="s">'PingFang SC'</span>, <span class="s">'Microsoft YaHei'</span>,
+    ],
+    dividerColor: line,
+    splashFactory: NoSplash.splashFactory,
+  );
+}</pre>
+      </div>
+      <div>
+        <pre><span class="c">// 断点：900 以上走桌面三栏</span>
+<span class="k">const double</span> kBreakDesktop = 900;
+
+LayoutBuilder(builder: (ctx, c) {
+  <span class="k">final</span> wide = c.maxWidth &gt;= kBreakDesktop;
+  <span class="k">return</span> wide
+    ? DesktopShell(state: state)
+    : MobileShell(state: state);
+});
+
+<span class="c">// 段分隔：不是消息，是列表里的另一种 item</span>
+<span class="c">// 用 sealed class 区分，别在 bubble 里判断</span>
+<span class="k">sealed class</span> TimelineItem {}
+<span class="k">class</span> MsgItem <span class="k">extends</span> TimelineItem {}
+<span class="k">class</span> SegmentItem <span class="k">extends</span> TimelineItem {
+  <span class="k">final</span> String device;
+  <span class="k">final</span> DateTime startAt;
+}</pre>
+      </div>
+    </div>
+
+    <h3>组件映射</h3>
+    <table>
+      <thead><tr><th style="width:120px">设计元素</th><th style="width:230px">Flutter 实现</th><th>注意</th></tr></thead>
+      <tbody>
+        <tr><td>桌面三栏</td><td class="mono">Row + SizedBox(width:) + Expanded</td><td>不要用 Drawer / NavigationRail 默认宽度（80），导轨要 64 就自绘</td></tr>
+        <tr><td>空间列表项</td><td class="mono">InkWell + Container(border)</td><td>选中态 = 白底 + 1px 边 + shadow-1，不靠左侧色条</td></tr>
+        <tr><td>消息气泡</td><td class="mono">Container + BoxDecoration(borderRadius: BorderRadius.only(...))</td><td>对方 4/14/14/14，自己 14/4/14/14</td></tr>
+        <tr><td>段分隔条</td><td class="mono">Row(Expanded(Divider), Chip, Expanded(Divider))</td><td>文案「以下为 X 在 T 独立记录」，琥珀底</td></tr>
+        <tr><td>附件卡</td><td class="mono">Row + LinearProgressIndicator(minHeight: 3)</td><td>进度取 <span class="mono">TransferProgress.fraction</span>；total==0 显示「连接中…」</td></tr>
+        <tr><td>码牌</td><td class="mono">Container + 自绘 DashedBorderPainter</td><td>字距 1.4，等宽字体，右侧复制按钮 26×26</td></tr>
+        <tr><td>手机底部导航</td><td class="mono">NavigationBar(height: 58)</td><td>覆盖 labelTextStyle 到 9.5，图标 19，不要默认 12sp 标签</td></tr>
+        <tr><td>Toast</td><td class="mono">ScaffoldMessenger.showSnackBar</td><td>圆角 99、深墨底、贴底 26，不要默认方形 SnackBar</td></tr>
+        <tr><td>空态</td><td class="mono">Center + Text(两行)</td><td>不画插画，文案要解释「为什么现在没有」</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 09 文件 -->
+  <section id="files">
+    <div class="sec-head"><span class="sec-num">09</span><h2>文件与下一步</h2></div>
+    <div class="file-list">
+      <div class="file-row"><span class="p">index.html</span><span class="d">本页：设计规范、状态语义、落地映射</span></div>
+      <div class="file-row"><span class="p">desktop.html</span><span class="d">桌面端高保真原型（可切主题、右栏三页签、复制码、同步反馈）</span></div>
+      <div class="file-row"><span class="p">mobile.html</span><span class="d">手机端四屏原型（首页 / 会话 / 输码 / 传输）</span></div>
+      <div class="file-row"><span class="p">tokens.css</span><span class="d">设计令牌：颜色、字体、圆角、阴影、基础件；含深色主题</span></div>
+    </div>
+
+    <h3>建议实施顺序</h3>
+    <div class="grid g3">
+      <div class="card principle">
+        <div class="n">STEP 1</div>
+        <h4>先换主题，再改布局</h4>
+        <p>把 <span class="mono" style="font-size:11px">main.dart</span> 的 seed 色换成苔绿 + 纸底，现有两个页面立刻接近终稿，风险最低。</p>
+      </div>
+      <div class="card principle">
+        <div class="n">STEP 2</div>
+        <h4>拆出时间线模型</h4>
+        <p>把「段分隔」做成列表项类型，会话页从 <span class="mono" style="font-size:11px">ListView</span> 改成按 item 渲染。这是语义层改动，越早越好。</p>
+      </div>
+      <div class="card principle">
+        <div class="n">STEP 3</div>
+        <h4>桌面三栏 / 手机单栈</h4>
+        <p>900 断点分叉。桌面加右栏（待收清单复用 <span class="mono" style="font-size:11px">AppState.pending</span>），手机加底部导航与传输页。</p>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer class="wrap">
+  CozyLink · 界面设计 v1 · 2026-12-06 · 与 docs/01-需求规格.md v0.5 对齐
+</footer>
+
+<script>
+  if (new URLSearchParams(location.search).get('theme') === 'dark') {
+    document.documentElement.dataset.theme = 'dark';
+  }
+  const btn = document.getElementById('themeBtn');
+  btn.addEventListener('click', () => {
+    const dark = document.documentElement.dataset.theme === 'dark';
+    document.documentElement.dataset.theme = dark ? 'light' : 'dark';
+    btn.textContent = dark ? '切换深色' : '切换浅色';
+  });
+</script>
+</body>
+</html>

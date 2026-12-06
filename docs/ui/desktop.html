@@ -1,0 +1,943 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>CozyLink · 桌面端</title>
+<link rel="stylesheet" href="tokens.css" />
+<style>
+  /* ============ 展台 ============ */
+  .stage {
+    min-height: 100vh;
+    padding: 26px 24px 40px;
+    background:
+      radial-gradient(1200px 520px at 50% -10%, var(--paper-deep), transparent 70%),
+      var(--paper);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 16px;
+  }
+  .stage-head {
+    width: 100%;
+    max-width: 1360px;
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+  }
+  .stage-head h1 {
+    font-family: var(--f-serif);
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+  }
+  .stage-head .sep { color: var(--line-2); }
+  .stage-head .meta { font-size: 12px; color: var(--ink-3); }
+  .stage-head .right { margin-left: auto; display: flex; gap: 6px; }
+
+  .fitwrap { width: 100%; display: flex; justify-content: center; }
+  .win {
+    width: 1360px;
+    height: 840px;
+    flex: none;
+    background: var(--paper);
+    border: 1px solid var(--line-2);
+    border-radius: 12px;
+    box-shadow: var(--shadow-3);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    transform-origin: top center;
+  }
+
+  /* ============ 标题栏 ============ */
+  .titlebar {
+    height: 42px;
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 0 0 14px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--line);
+    user-select: none;
+  }
+  .tb-brand { display: flex; align-items: center; gap: 8px; }
+  .tb-brand .mark {
+    width: 22px; height: 22px; border-radius: 6px;
+    display: grid; place-items: center;
+    background: var(--moss); color: #fff;
+  }
+  [data-theme="dark"] .tb-brand .mark { color: #0e1412; }
+  .tb-brand .name {
+    font-family: var(--f-serif); font-size: 13.5px; font-weight: 600; letter-spacing: .04em;
+  }
+  .tb-mid {
+    margin-left: 18px; font-size: 12px; color: var(--ink-4);
+  }
+  .tb-ctl { margin-left: auto; display: flex; height: 100%; }
+  .tb-ctl button {
+    width: 44px; height: 100%; display: grid; place-items: center;
+    color: var(--ink-3); transition: background .12s;
+  }
+  .tb-ctl button:hover { background: var(--sunken); color: var(--ink); }
+  .tb-ctl button.close:hover { background: #c4453a; color: #fff; }
+
+  /* ============ 三栏 ============ */
+  .shell { flex: 1; display: flex; min-height: 0; }
+
+  /* 导轨 */
+  .rail {
+    width: 64px; flex: none;
+    background: var(--surface);
+    border-right: 1px solid var(--line);
+    display: flex; flex-direction: column; align-items: center;
+    padding: 12px 0 12px;
+    gap: 4px;
+  }
+  .rail-mark {
+    width: 34px; height: 34px; border-radius: 10px; margin-bottom: 10px;
+    display: grid; place-items: center;
+    background: var(--moss); color: #fff; box-shadow: var(--shadow-1);
+  }
+  [data-theme="dark"] .rail-mark { color: #0e1412; }
+  .rail-item {
+    width: 52px; height: 50px; border-radius: 10px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+    color: var(--ink-4); font-size: 10px; letter-spacing: .02em;
+    transition: background .15s var(--ease), color .15s var(--ease);
+    position: relative;
+  }
+  .rail-item:hover { background: var(--sunken); color: var(--ink-2); }
+  .rail-item.is-on { background: var(--moss-tint); color: var(--moss); }
+  .rail-item.is-on::before {
+    content: ""; position: absolute; left: -6px; top: 15px; bottom: 15px;
+    width: 2px; border-radius: 2px; background: var(--moss);
+  }
+  .rail-item .badge-dot {
+    position: absolute; top: 8px; right: 12px;
+    width: 5px; height: 5px; border-radius: 99px; background: var(--amber);
+  }
+  .rail-spacer { flex: 1; }
+  .rail-avatar {
+    width: 30px; height: 30px; border-radius: 99px;
+    display: grid; place-items: center;
+    background: var(--moss-soft); color: var(--moss-ink);
+    font-family: var(--f-serif); font-size: 13px; font-weight: 600;
+    position: relative;
+  }
+  .rail-avatar::after {
+    content: ""; position: absolute; right: -1px; bottom: -1px;
+    width: 9px; height: 9px; border-radius: 99px;
+    background: var(--moss); border: 2px solid var(--surface);
+  }
+
+  /* 列表栏 */
+  .list {
+    width: 292px; flex: none;
+    background: var(--surface);
+    border-right: 1px solid var(--line);
+    display: flex; flex-direction: column;
+    min-height: 0;
+  }
+  .list-head {
+    padding: 14px 14px 10px;
+    display: flex; align-items: center; gap: 8px;
+  }
+  .list-head h2 {
+    font-family: var(--f-serif); font-size: 17px; font-weight: 600; letter-spacing: .02em;
+  }
+  .list-head .count {
+    font-family: var(--f-mono); font-size: 11px; color: var(--ink-3);
+    background: var(--sunken); border: 1px solid var(--line);
+    padding: 1px 6px; border-radius: 99px;
+  }
+  .list-head .add { margin-left: auto; }
+
+  .search {
+    margin: 0 14px 10px;
+    height: 32px; display: flex; align-items: center; gap: 7px;
+    padding: 0 10px; border-radius: var(--r-sm);
+    background: var(--sunken); border: 1px solid var(--line);
+    color: var(--ink-4);
+  }
+  .search input {
+    border: 0; background: none; outline: none; width: 100%;
+    font-size: 12.5px; color: var(--ink);
+  }
+  .search input::placeholder { color: var(--ink-4); }
+
+  .spaces { padding: 0 8px; display: flex; flex-direction: column; gap: 2px; }
+  .space-item {
+    display: flex; align-items: center; gap: 10px;
+    padding: 9px 8px; border-radius: 10px; border: 1px solid transparent;
+    text-align: left; width: 100%;
+    transition: background .15s var(--ease), border-color .15s var(--ease);
+  }
+  .space-item:hover { background: var(--sunken); }
+  .space-item.is-on {
+    background: var(--surface); border-color: var(--line-2); box-shadow: var(--shadow-1);
+  }
+  .space-item.is-on .sp-name { color: var(--ink); }
+  .sp-avatar {
+    width: 36px; height: 36px; border-radius: 10px; flex: none;
+    display: grid; place-items: center;
+    font-family: var(--f-serif); font-size: 15px; font-weight: 600;
+    background: var(--moss-soft); color: var(--moss-ink);
+  }
+  .sp-avatar.b { background: var(--amber-soft); color: var(--amber-ink); }
+  .sp-avatar.c { background: var(--slate-soft); color: var(--slate); }
+  .sp-main { min-width: 0; flex: 1; }
+  .sp-name {
+    font-size: 13.5px; font-weight: 600; color: var(--ink-2);
+    display: flex; align-items: center; gap: 6px;
+  }
+  .sp-name .mono { font-size: 10.5px; font-weight: 500; color: var(--ink-4); letter-spacing: .04em; }
+  .sp-sub {
+    font-size: 11.5px; color: var(--ink-4); margin-top: 2px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .sp-badge {
+    min-width: 20px; height: 20px; padding: 0 6px; border-radius: 99px;
+    background: var(--amber-soft); color: var(--amber-ink);
+    font-family: var(--f-mono); font-size: 11px; font-weight: 600;
+    display: grid; place-items: center; flex: none;
+  }
+
+  .list-sec {
+    padding: 16px 14px 6px;
+    display: flex; align-items: center; gap: 6px;
+  }
+  .list-sec .label { flex: 1; }
+  .device-row {
+    display: flex; align-items: center; gap: 9px;
+    padding: 7px 14px; font-size: 12.5px; color: var(--ink-2);
+  }
+  .device-row .ic { color: var(--ink-4); flex: none; }
+  .device-row .dn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .device-row .ds { font-size: 10.5px; color: var(--ink-4); }
+  .device-row .ds.on { color: var(--moss); }
+  .device-row .ds.off { color: var(--slate); }
+
+  .list-foot {
+    margin-top: auto; padding: 12px 14px 14px;
+    border-top: 1px solid var(--line); background: var(--sunken);
+  }
+  .lf-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 7px; }
+  .lf-top .n { font-size: 12px; font-weight: 600; color: var(--ink-2); }
+  .lf-top .n span { font-family: var(--f-mono); color: var(--amber-ink); }
+  .lf-sub { font-size: 11px; color: var(--ink-4); margin-top: 6px; }
+
+  /* 主区 */
+  .main { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--paper); }
+  .main-head {
+    height: 62px; flex: none;
+    padding: 0 18px 0 22px;
+    display: flex; align-items: center; gap: 12px;
+    background: var(--surface); border-bottom: 1px solid var(--line);
+  }
+  .main-head .sp-avatar { width: 34px; height: 34px; border-radius: 9px; }
+  .mh-title { font-family: var(--f-serif); font-size: 16.5px; font-weight: 600; line-height: 1.2; }
+  .mh-sub { display: flex; align-items: center; gap: 7px; margin-top: 3px; font-size: 11.5px; color: var(--ink-4); }
+  .mh-sub .codechip {
+    font-family: var(--f-mono); font-size: 10.5px; letter-spacing: .08em;
+    color: var(--ink-3); background: var(--sunken);
+    border: 1px solid var(--line); border-radius: 4px; padding: 0 5px;
+  }
+  .mh-actions { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+  .pending-pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    height: 30px; padding: 0 10px; border-radius: 99px;
+    background: var(--amber-soft); color: var(--amber-ink);
+    font-size: 12px; font-weight: 600;
+    transition: filter .15s;
+  }
+  .pending-pill:hover { filter: brightness(.97); }
+  .pending-pill .n { font-family: var(--f-mono); }
+  .spin { animation: spin .9s var(--ease); }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* 消息流 */
+  .stream { flex: 1; overflow-y: auto; padding: 20px 26px 8px; min-height: 0; }
+  .stream-inner { max-width: 620px; margin: 0 auto; }
+
+  .dayline { display: flex; align-items: center; gap: 10px; margin: 4px 0 18px; }
+  .dayline::before, .dayline::after { content: ""; height: 1px; background: var(--line); flex: 1; }
+  .dayline span {
+    font-size: 10.5px; letter-spacing: .1em; color: var(--ink-4);
+    text-transform: uppercase; font-weight: 600;
+  }
+
+  .msg { margin-bottom: 14px; display: flex; flex-direction: column; }
+  .msg.mine { align-items: flex-end; }
+  .author {
+    display: flex; align-items: center; gap: 5px;
+    font-size: 11px; color: var(--ink-4); margin: 0 0 5px 2px;
+  }
+  .author .ic { color: var(--ink-4); }
+  .bubble {
+    max-width: 520px; padding: 9px 13px 8px;
+    background: var(--surface); border: 1px solid var(--line);
+    border-radius: 4px 14px 14px 14px;
+    font-size: 14.5px; line-height: 1.62; color: var(--ink);
+    box-shadow: var(--shadow-1);
+  }
+  .bubble.mine {
+    background: var(--moss-soft); border-color: transparent;
+    color: var(--moss-ink); border-radius: 14px 4px 14px 14px;
+    box-shadow: none;
+  }
+  .bubble p + p { margin-top: 6px; }
+  .meta {
+    display: flex; align-items: center; justify-content: flex-end; gap: 4px;
+    margin-top: 3px; font-family: var(--f-mono); font-size: 10px;
+    color: var(--ink-4);
+  }
+  .bubble.mine .meta { color: var(--moss); opacity: .75; }
+  .meta .ic { opacity: .9; }
+
+  /* 附件卡 */
+  .att-card {
+    width: 340px; padding: 11px 12px 10px;
+    background: var(--surface); border: 1px solid var(--line);
+    border-radius: 4px 14px 14px 14px; box-shadow: var(--shadow-1);
+  }
+  .bubble.mine .att-card, .msg.mine .att-card {
+    border-radius: 14px 4px 14px 14px; border-color: transparent;
+    background: var(--moss-soft);
+  }
+  .att-row { display: flex; align-items: center; gap: 10px; }
+  .att-main { min-width: 0; flex: 1; }
+  .att-name {
+    font-size: 13.5px; font-weight: 600; color: var(--ink);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .att-meta { font-size: 11px; color: var(--ink-3); margin-top: 2px; }
+  .att-meta .mono { font-size: 10.5px; }
+  .att-meta .warn { color: var(--amber-ink); }
+  .att-meta .bad { color: var(--brick); }
+  .att-meta .ok { color: var(--moss); }
+  .att-action { flex: none; }
+  .att-progress { margin-top: 9px; }
+  .att-progress .line {
+    display: flex; justify-content: space-between;
+    font-family: var(--f-mono); font-size: 10px; color: var(--amber-ink); margin-bottom: 4px;
+  }
+
+  /* 图片消息 */
+  .img-card {
+    width: 300px; padding: 6px 6px 4px;
+    background: var(--surface); border: 1px solid var(--line);
+    border-radius: 4px 14px 14px 14px; box-shadow: var(--shadow-1);
+  }
+  .msg.mine .img-card { border-radius: 14px 4px 14px 14px; border-color: transparent; background: var(--moss-soft); }
+  .img-card .ph {
+    border-radius: 9px; overflow: hidden; display: block; width: 100%;
+    background: var(--sunken);
+  }
+  .img-cap {
+    display: flex; align-items: center; gap: 6px;
+    padding: 5px 3px 3px; font-size: 10.5px; color: var(--ink-3);
+  }
+  .img-cap .mono { font-size: 10px; }
+  .img-cap .spacer { flex: 1; }
+
+  /* 段分隔条 —— 产品的核心语义，视觉上必须一眼可辨 */
+  .segment {
+    display: flex; align-items: center; gap: 10px;
+    margin: 22px 0 18px;
+  }
+  .segment::before, .segment::after { content: ""; flex: 1; height: 1px; background: var(--line-2); }
+  .segment .tag {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 10px; border-radius: 99px;
+    background: var(--amber-soft); color: var(--amber-ink);
+    font-size: 11px; font-weight: 600; white-space: nowrap;
+  }
+
+  /* 输入区 */
+  .composer {
+    margin: 6px 22px 16px; flex: none;
+    background: var(--surface); border: 1px solid var(--line-2);
+    border-radius: 14px; box-shadow: var(--shadow-1);
+    transition: border-color .15s var(--ease), box-shadow .15s var(--ease);
+  }
+  .composer:focus-within { border-color: var(--moss); box-shadow: 0 0 0 3px var(--moss-tint); }
+  .composer textarea {
+    display: block; width: 100%; height: 46px; resize: none;
+    padding: 13px 14px 4px; border: 0; background: none; outline: none;
+    font-size: 14px; line-height: 1.5; color: var(--ink);
+  }
+  .composer textarea::placeholder { color: var(--ink-4); }
+  .composer-bar {
+    display: flex; align-items: center; gap: 2px;
+    padding: 4px 6px 6px 6px;
+  }
+  .composer-bar .hint {
+    flex: 1; font-size: 10.5px; color: var(--ink-4); padding-left: 6px;
+  }
+  .kbd {
+    display: inline-grid; place-items: center; min-width: 16px; height: 16px;
+    padding: 0 4px; border-radius: 4px; background: rgba(255,255,255,.18);
+    font-family: var(--f-mono); font-size: 10px; margin-left: 6px;
+  }
+
+  /* 右栏 */
+  .aside {
+    width: 320px; flex: none; background: var(--surface);
+    border-left: 1px solid var(--line);
+    display: flex; flex-direction: column; min-height: 0;
+  }
+  .aside-head {
+    height: 50px; flex: none; padding: 0 10px 0 16px;
+    display: flex; align-items: center; border-bottom: 1px solid var(--line);
+  }
+  .aside-head h3 { font-size: 13px; font-family: var(--f-serif); font-weight: 600; }
+  .aside-head .icon-btn { margin-left: auto; width: 28px; height: 28px; }
+
+  .tabs { display: flex; gap: 2px; padding: 8px 12px 0; border-bottom: 1px solid var(--line); }
+  .tab {
+    padding: 0 8px 8px; font-size: 12px; font-weight: 600; color: var(--ink-4);
+    border-bottom: 2px solid transparent; margin-bottom: -1px;
+    display: inline-flex; align-items: center; gap: 5px;
+    transition: color .15s;
+  }
+  .tab:hover { color: var(--ink-2); }
+  .tab.is-on { color: var(--ink); border-bottom-color: var(--moss); }
+  .tab .n {
+    font-family: var(--f-mono); font-size: 10px; font-weight: 600;
+    background: var(--amber-soft); color: var(--amber-ink);
+    padding: 0 4px; border-radius: 99px; min-width: 14px; text-align: center;
+  }
+
+  .aside-body { flex: 1; overflow-y: auto; padding: 14px 16px 24px; min-height: 0; }
+  .pane { display: none; }
+  .pane.is-on { display: block; animation: fade .18s var(--ease); }
+  @keyframes fade { from { opacity: 0; transform: translateY(3px); } }
+
+  .blk { margin-bottom: 18px; }
+  .blk > .label { display: block; margin-bottom: 7px; }
+
+  .strength-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+  .strength-row .txt { font-size: 11px; color: var(--ink-3); }
+  .strength-row .txt b { color: var(--moss); font-weight: 600; }
+
+  .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .stat { background: var(--surface); padding: 9px 11px; }
+  .stat .v { font-family: var(--f-mono); font-size: 17px; font-weight: 600; letter-spacing: -.02em; }
+  .stat .k { font-size: 10.5px; color: var(--ink-4); margin-top: 1px; }
+
+  .kv { display: flex; flex-direction: column; gap: 7px; }
+  .kv .row { display: flex; align-items: baseline; gap: 10px; font-size: 12px; }
+  .kv .k { color: var(--ink-4); width: 52px; flex: none; }
+  .kv .v { color: var(--ink-2); }
+  .kv .v.mono { font-size: 11.5px; }
+
+  .dl-row { display: flex; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .dl-row:last-child { border-bottom: 0; }
+  .dl-main { flex: 1; min-width: 0; }
+  .dl-name { font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dl-meta { font-size: 10.5px; color: var(--ink-4); margin-top: 2px; }
+  .dl-meta.bad { color: var(--brick); }
+  .dl-meta.warn { color: var(--amber-ink); }
+  .dl-row .bar { margin-top: 6px; }
+
+  .log { display: flex; flex-direction: column; gap: 10px; }
+  .log-item { display: flex; gap: 10px; font-size: 11.5px; color: var(--ink-2); line-height: 1.5; }
+  .log-item .t { font-family: var(--f-mono); font-size: 10.5px; color: var(--ink-4); flex: none; width: 62px; padding-top: 1px; }
+  .log-item .s { color: var(--ink-3); }
+
+  .note {
+    display: flex; gap: 7px; padding: 9px 10px;
+    background: var(--amber-soft); border-radius: var(--r-sm);
+    font-size: 11px; line-height: 1.55; color: var(--amber-ink);
+  }
+  .note .ic { flex: none; margin-top: 1px; }
+
+  .ic { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  .ic.sm { width: 14px; height: 14px; }
+  .ic.xs { width: 12px; height: 12px; }
+
+  .caption {
+    width: 100%; max-width: 1360px;
+    display: flex; gap: 18px; flex-wrap: wrap;
+    font-size: 11.5px; color: var(--ink-4);
+  }
+  .caption b { color: var(--ink-3); font-weight: 600; }
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-logo" viewBox="0 0 24 24">
+      <rect x="3.2" y="3.2" width="11.2" height="11.2" rx="3.2" fill="none" stroke="currentColor" stroke-width="1.7"/>
+      <rect x="9.6" y="9.6" width="11.2" height="11.2" rx="3.2" fill="none" stroke="currentColor" stroke-width="1.7" opacity=".55"/>
+    </symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 7a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3h-6.4L6 19.6V16H7a3 3 0 0 1-3-3V7Z"/></symbol>
+    <symbol id="i-devices" viewBox="0 0 24 24"><rect x="2.5" y="5" width="12.5" height="9" rx="1.6"/><path d="M7 18h4M9 14v4"/><rect x="16.5" y="9" width="5" height="9" rx="1.4"/><path d="M18.6 16.4h.8"/></symbol>
+    <symbol id="i-transfer" viewBox="0 0 24 24"><path d="M7 4.5v13m0 0 3.4-3.4M7 17.5 3.6 14.1"/><path d="M17 19.5v-13m0 0 3.4 3.4M17 6.5l-3.4 3.4"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M3.5 7h9M17 7h3.5M3.5 12h3M11 12h9.5M3.5 17h9M17 17h3.5"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="15" cy="17" r="2"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m15.6 15.6 4 4"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5.5v13M5.5 12h13"/></symbol>
+    <symbol id="i-sync" viewBox="0 0 24 24"><path d="M4.6 12a7.4 7.4 0 0 1 12.6-5.2L20 9.2"/><path d="M20 4.4v4.8h-4.8"/><path d="M19.4 12a7.4 7.4 0 0 1-12.6 5.2L4 14.8"/><path d="M4 19.6v-4.8h4.8"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v10.5m0 0 3.8-3.8M12 14.5l-3.8-3.8"/><path d="M4.5 19.5h15"/></symbol>
+    <symbol id="i-attach" viewBox="0 0 24 24"><path d="M18.6 11.4 12 18a4.2 4.2 0 0 1-5.9-5.9l7.3-7.3a2.8 2.8 0 0 1 4 4L10.1 16a1.4 1.4 0 0 1-2-2l6.6-6.6"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2.4"/><circle cx="8.8" cy="9.8" r="1.5"/><path d="m4 16.5 4.4-4.4 3.3 3.3 3.1-3.1 4.2 4.2"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="6" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="1.3" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-chev-r" viewBox="0 0 24 24"><path d="m9.5 6 6 6-6 6"/></symbol>
+    <symbol id="i-chev-l" viewBox="0 0 24 24"><path d="m14.5 6-6 6 6 6"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.6 4.6L19 6.8"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7.8v4.6l3 1.9"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2.2"/><path d="M15 5.8A1.8 1.8 0 0 0 13.2 4H5.8A1.8 1.8 0 0 0 4 5.8v7.4A1.8 1.8 0 0 0 5.8 15"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3.5h7.2L18 8.3v12.2H6z"/><path d="M13.2 3.5v4.8H18"/></symbol>
+    <symbol id="i-zip" viewBox="0 0 24 24"><path d="M6 3.5h7.2L18 8.3v12.2H6z"/><path d="M13.2 3.5v4.8H18"/><path d="M11 3.5v2M11 7.5v2M11 11.5v2"/></symbol>
+    <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2.8" y="5" width="18.4" height="11.4" rx="1.8"/><path d="M9 20h6M12 16.4V20"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2.8" width="10" height="18.4" rx="2.2"/><path d="M10.6 5.6h2.8"/></symbol>
+    <symbol id="i-laptop" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="10.5" rx="1.6"/><path d="M2 18.5h20"/></symbol>
+    <symbol id="i-wifi-off" viewBox="0 0 24 24"><path d="M3.5 9.2A14 14 0 0 1 8 6.9M20.5 9.2a14 14 0 0 0-8.4-2.7M6.6 12.9a9 9 0 0 1 2.6-1.2M17.4 12.9a9 9 0 0 0-2.2-1.1"/><path d="M9.6 16.3a4 4 0 0 1 4.8 0"/><circle cx="12" cy="19.4" r=".8" fill="currentColor" stroke="none"/><path d="M3.5 3.5l17 17"/></symbol>
+  </defs>
+</svg>
+
+<div class="stage">
+  <div class="stage-head">
+    <h1>CozyLink · 桌面端</h1>
+    <span class="sep">/</span>
+    <span class="meta">Windows · 1360 × 840 · 三栏：导轨 / 空间 / 会话 + 详情</span>
+    <div class="right">
+      <a class="btn btn--quiet btn--sm" href="mobile.html">手机端 →</a>
+      <a class="btn btn--quiet btn--sm" href="index.html">设计规范</a>
+      <button class="btn btn--ghost btn--sm" id="themeBtn">深色</button>
+    </div>
+  </div>
+
+  <div class="fitwrap">
+    <div class="win" id="win">
+      <!-- 标题栏 -->
+      <div class="titlebar">
+        <div class="tb-brand">
+          <span class="mark"><svg class="ic sm"><use href="#i-logo"/></svg></span>
+          <span class="name">小窝互联</span>
+        </div>
+        <span class="tb-mid">家里 — 小窝互联</span>
+        <div class="tb-ctl">
+          <button title="最小化"><svg width="10" height="10" viewBox="0 0 10 10"><path d="M1 5.5h8" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/></svg></button>
+          <button title="最大化"><svg width="10" height="10" viewBox="0 0 10 10"><rect x="1.2" y="1.2" width="7.6" height="7.6" rx="1" fill="none" stroke="currentColor" stroke-width="1.1"/></svg></button>
+          <button class="close" title="关闭即完全退出"><svg class="ic xs"><use href="#i-x"/></svg></button>
+        </div>
+      </div>
+
+      <div class="shell">
+        <!-- 导轨 -->
+        <nav class="rail">
+          <span class="rail-mark"><svg class="ic"><use href="#i-logo"/></svg></span>
+          <button class="rail-item is-on"><svg class="ic"><use href="#i-chat"/></svg>空间</button>
+          <button class="rail-item"><svg class="ic"><use href="#i-transfer"/></svg>传输<span class="badge-dot"></span></button>
+          <button class="rail-item"><svg class="ic"><use href="#i-devices"/></svg>设备</button>
+          <button class="rail-item"><svg class="ic"><use href="#i-settings"/></svg>设置</button>
+          <span class="rail-spacer"></span>
+          <div class="rail-avatar" title="书房 PC · 本机">书</div>
+        </nav>
+
+        <!-- 空间列表 -->
+        <section class="list">
+          <div class="list-head">
+            <h2>空间</h2>
+            <span class="count">3</span>
+            <button class="icon-btn add" title="输入邀请码"><svg class="ic"><use href="#i-plus"/></svg></button>
+          </div>
+          <div class="search">
+            <svg class="ic sm"><use href="#i-search"/></svg>
+            <input placeholder="搜索空间或消息" />
+          </div>
+
+          <div class="spaces">
+            <button class="space-item is-on">
+              <span class="sp-avatar">家</span>
+              <span class="sp-main">
+                <span class="sp-name">家里 <span class="mono">K7M9-XD4B</span></span>
+                <span class="sp-sub">照片原图 3 张待收 · 18:24</span>
+              </span>
+              <span class="sp-badge">3</span>
+            </button>
+            <button class="space-item">
+              <span class="sp-avatar b">项</span>
+              <span class="sp-main">
+                <span class="sp-name">项目素材 <span class="mono">M2QX-7V8N</span></span>
+                <span class="sp-sub">已同步 · 昨天 21:40</span>
+              </span>
+            </button>
+            <button class="space-item">
+              <span class="sp-avatar c">私</span>
+              <span class="sp-main">
+                <span class="sp-name">书房 PC ↔ 手机</span>
+                <span class="sp-sub">双人空间 · 仅本机可见</span>
+              </span>
+            </button>
+          </div>
+
+          <div class="list-sec">
+            <span class="label">本机设备</span>
+            <span class="mono" style="font-size:10px;color:var(--ink-4)">3</span>
+          </div>
+          <div class="device-row">
+            <svg class="ic sm"><use href="#i-monitor"/></svg>
+            <span class="dn">书房 PC <span style="color:var(--ink-4)">· 本机</span></span>
+            <span class="ds on">端口 47421</span>
+          </div>
+          <div class="device-row">
+            <svg class="ic sm"><use href="#i-phone"/></svg>
+            <span class="dn">Pixel 7</span>
+            <span class="ds on">可达</span>
+          </div>
+          <div class="device-row">
+            <svg class="ic sm"><use href="#i-laptop"/></svg>
+            <span class="dn">出差本</span>
+            <span class="ds off">上次 2 天前</span>
+          </div>
+
+          <div class="list-foot">
+            <div class="lf-top">
+              <span class="n">待收附件 <span>3</span></span>
+              <span class="mono" style="font-size:10.5px;color:var(--ink-4)">1 个在传</span>
+            </div>
+            <div class="bar"><i style="width:62%"></i></div>
+            <div class="lf-sub">2 个源设备在线 · 1 个等源上线</div>
+          </div>
+        </section>
+
+        <!-- 会话 -->
+        <main class="main">
+          <header class="main-head">
+            <span class="sp-avatar">家</span>
+            <div>
+              <div class="mh-title">家里</div>
+              <div class="mh-sub">
+                <span class="codechip">K7M9-XD4B</span>
+                <span>上次同步 3 分钟前</span>
+                <span style="color:var(--line-2)">·</span>
+                <span>2 台设备可达</span>
+              </div>
+            </div>
+            <div class="mh-actions">
+              <button class="pending-pill" title="待收附件清单">
+                <svg class="ic sm"><use href="#i-download"/></svg>
+                待收 <span class="n">3</span>
+              </button>
+              <button class="icon-btn" id="syncBtn" title="立即同步"><svg class="ic"><use href="#i-sync"/></svg></button>
+              <button class="icon-btn" title="更多"><svg class="ic"><use href="#i-more"/></svg></button>
+            </div>
+          </header>
+
+          <div class="stream scroll">
+            <div class="stream-inner">
+              <div class="dayline"><span>今天 · 11 月 28 日</span></div>
+
+              <div class="msg">
+                <div class="author"><svg class="ic xs"><use href="#i-phone"/></svg> Pixel 7</div>
+                <div class="bubble">
+                  <p>到公司了。昨晚那几张照片我这边还没收全，只看到缩略图。</p>
+                  <div class="meta">09:12</div>
+                </div>
+              </div>
+
+              <div class="msg mine">
+                <div class="bubble mine">
+                  <p>原图都在我这台，你回来连上就补给你。缩略图先看着。</p>
+                  <div class="meta"><svg class="ic xs"><use href="#i-check"/></svg> 已交换 · 09:14</div>
+                </div>
+              </div>
+
+              <div class="msg mine">
+                <div class="img-card">
+                  <svg class="ph" viewBox="0 0 288 172" preserveAspectRatio="xMidYMid slice" role="img" aria-label="窗台绿植照片缩略图">
+                    <defs>
+                      <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
+                        <stop offset="0" stop-color="#F6EBD6"/><stop offset=".55" stop-color="#E7EADC"/><stop offset="1" stop-color="#D6E0D4"/>
+                      </linearGradient>
+                      <linearGradient id="desk" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0" stop-color="#CBAA7D"/><stop offset="1" stop-color="#A9835A"/>
+                      </linearGradient>
+                      <linearGradient id="glow" x1="0" y1="0" x2="1" y2="1">
+                        <stop offset="0" stop-color="#FFF9EA" stop-opacity=".75"/><stop offset="1" stop-color="#FFF9EA" stop-opacity="0"/>
+                      </linearGradient>
+                    </defs>
+                    <rect width="288" height="172" fill="url(#sky)"/>
+                    <rect x="22" y="14" width="104" height="94" rx="4" fill="#FCF7EB" opacity=".9"/>
+                    <path d="M22 60h104M74 14v94" stroke="#CDBEA4" stroke-width="3"/>
+                    <polygon points="22,108 126,108 186,172 46,172" fill="url(#glow)"/>
+                    <rect y="126" width="288" height="46" fill="url(#desk)"/>
+                    <rect y="124" width="288" height="4" fill="#E4D3B4" opacity=".7"/>
+                    <path d="M166 126h38l-5 27h-28z" fill="#B4643F"/>
+                    <rect x="162" y="121" width="46" height="8" rx="3.5" fill="#C7754C"/>
+                    <path d="M185 121c-3-20-16-29-25-31 2 14 9 25 25 31z" fill="#4E7A5F"/>
+                    <path d="M185 121c3-18 14-27 25-29-1 14-9 23-25 29z" fill="#3D6B52"/>
+                    <path d="M185 121c-1-13 3-27 9-35 7 12 2 27-9 35z" fill="#5C8A6C"/>
+                    <circle cx="238" cy="40" r="30" fill="#FFF4DE" opacity=".35"/>
+                  </svg>
+                  <div class="img-cap">
+                    <span>IMG_2041.JPG</span>
+                    <span class="mono">3.2 MB</span>
+                    <span class="spacer"></span>
+                    <span class="ok" style="color:var(--moss)">已下载</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 段分隔：合并多台设备的独立记录 -->
+              <div class="segment">
+                <span class="tag"><svg class="ic xs"><use href="#i-clock"/></svg> 以下为「出差本」在 11-28 14:02 独立记录</span>
+              </div>
+
+              <div class="msg">
+                <div class="author"><svg class="ic xs"><use href="#i-laptop"/></svg> 出差本</div>
+                <div class="bubble">
+                  <p>这条是在高铁上写的，当时没网。回公司才跟你这台碰上。</p>
+                  <div class="meta">14:02</div>
+                </div>
+              </div>
+
+              <div class="msg">
+                <div class="att-card">
+                  <div class="att-row">
+                    <span class="fileglyph fileglyph--doc"><svg class="ic"><use href="#i-file"/></svg></span>
+                    <div class="att-main">
+                      <div class="att-name">会议纪要-1128.pdf</div>
+                      <div class="att-meta"><span class="mono">2.4 MB</span> · <span class="bad">仅存于源设备</span></div>
+                    </div>
+                    <div class="att-action">
+                      <span class="chip chip--slate"><span class="dot"></span>等源上线</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="msg mine">
+                <div class="att-card">
+                  <div class="att-row">
+                    <span class="fileglyph fileglyph--zip"><svg class="ic"><use href="#i-zip"/></svg></span>
+                    <div class="att-main">
+                      <div class="att-name">素材包-1128.zip</div>
+                      <div class="att-meta"><span class="mono">128 MB</span> · <span class="warn">已传 62%，可续传</span></div>
+                    </div>
+                    <div class="att-action">
+                      <button class="btn btn--ghost btn--sm">继续</button>
+                    </div>
+                  </div>
+                  <div class="att-progress">
+                    <div class="line"><span>79.4 / 128 MB</span><span>18.2 MB/s</span></div>
+                    <div class="bar"><i style="width:62%"></i></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="msg mine">
+                <div class="bubble mine">
+                  <p>先这样，回头见面自动补齐。</p>
+                  <div class="meta"><svg class="ic xs"><use href="#i-check"/></svg> 已交换 · 14:06</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="composer">
+            <textarea placeholder="写点什么…对方不在线也能发，见面自动补齐"></textarea>
+            <div class="composer-bar">
+              <button class="icon-btn" title="发送文件（也可直接拖入窗口）"><svg class="ic"><use href="#i-attach"/></svg></button>
+              <button class="icon-btn" title="发送图片"><svg class="ic"><use href="#i-image"/></svg></button>
+              <span class="hint">Enter 发送 · Shift+Enter 换行 · 文件可直接拖入</span>
+              <button class="btn btn--primary">发送<span class="kbd">↵</span></button>
+            </div>
+          </div>
+        </main>
+
+        <!-- 右栏 -->
+        <aside class="aside">
+          <div class="aside-head">
+            <h3>空间信息</h3>
+            <button class="icon-btn" title="收起详情"><svg class="ic sm"><use href="#i-x"/></svg></button>
+          </div>
+          <div class="tabs">
+            <button class="tab is-on" data-tab="ov">概览</button>
+            <button class="tab" data-tab="dl">待收 <span class="n">3</span></button>
+            <button class="tab" data-tab="dev">设备 <span class="n">3</span></button>
+          </div>
+
+          <div class="aside-body scroll">
+            <div class="pane is-on" id="pane-ov">
+              <div class="blk">
+                <span class="label">邀请码 · 即空间身份</span>
+                <div class="code-plate">
+                  <span class="code">K7M9-XD4B</span>
+                  <span class="spacer"></span>
+                  <button class="icon-btn" style="width:26px;height:26px" id="copyBtn" title="复制"><svg class="ic sm"><use href="#i-copy"/></svg></button>
+                </div>
+                <div class="strength-row">
+                  <span class="strength"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span>
+                  <span class="txt"><b>推荐</b> · 8 位 · 换码等于新建空间</span>
+                </div>
+              </div>
+
+              <div class="blk">
+                <div class="stats">
+                  <div class="stat"><div class="v">3</div><div class="k">成员设备</div></div>
+                  <div class="stat"><div class="v">128</div><div class="k">条消息</div></div>
+                  <div class="stat"><div class="v">2</div><div class="k">独立段</div></div>
+                  <div class="stat"><div class="v">6</div><div class="k">个附件</div></div>
+                </div>
+              </div>
+
+              <div class="blk">
+                <span class="label">本空间</span>
+                <div class="kv">
+                  <div class="row"><span class="k">创建</span><span class="v mono">11-20 20:14</span></div>
+                  <div class="row"><span class="k">本地占用</span><span class="v mono">214 MB</span></div>
+                  <div class="row"><span class="k">最近同步</span><span class="v">3 分钟前 · 与 Pixel 7</span></div>
+                </div>
+              </div>
+
+              <div class="blk">
+                <span class="label">同步记录</span>
+                <div class="log">
+                  <div class="log-item"><span class="t">18:24</span><span>与 Pixel 7 交换：<span class="s">收 3 · 发 0</span></span></div>
+                  <div class="log-item"><span class="t">17:02</span><span>与 Pixel 7 交换：<span class="s">收 0 · 发 2</span></span></div>
+                  <div class="log-item"><span class="t">昨天 22:10</span><span>与出差本交换：<span class="s">收 12 · 发 4</span></span></div>
+                </div>
+              </div>
+
+              <div class="note">
+                <svg class="ic sm"><use href="#i-wifi-off"/></svg>
+                <span>附件只留在上传设备上。源设备不在局域网里时，这里下不了，等它上线会自动变可点。</span>
+              </div>
+            </div>
+
+            <div class="pane" id="pane-dl">
+              <div class="blk">
+                <div class="dl-row">
+                  <span class="fileglyph fileglyph--zip"><svg class="ic"><use href="#i-zip"/></svg></span>
+                  <div class="dl-main">
+                    <div class="dl-name">素材包-1128.zip</div>
+                    <div class="dl-meta warn">已传 62% · 18.2 MB/s</div>
+                    <div class="bar"><i style="width:62%"></i></div>
+                  </div>
+                </div>
+                <div class="dl-row">
+                  <span class="fileglyph fileglyph--doc"><svg class="ic"><use href="#i-file"/></svg></span>
+                  <div class="dl-main">
+                    <div class="dl-name">会议纪要-1128.pdf</div>
+                    <div class="dl-meta bad">源设备「出差本」不在线</div>
+                    <div class="bar"><i style="width:0%"></i></div>
+                  </div>
+                </div>
+                <div class="dl-row">
+                  <span class="fileglyph fileglyph--image"><svg class="ic"><use href="#i-image"/></svg></span>
+                  <div class="dl-main">
+                    <div class="dl-name">IMG_2042.JPG</div>
+                    <div class="dl-meta">未下载 · 3.1 MB</div>
+                    <div class="bar"><i style="width:0%"></i></div>
+                  </div>
+                </div>
+              </div>
+              <button class="btn btn--primary" style="width:100%">下载全部（2 个源在线）</button>
+              <p style="font-size:11px;color:var(--ink-4);margin-top:8px;line-height:1.6">
+                串行下载，避免把源设备打满。源离线的会跳过并保留进度。
+              </p>
+            </div>
+
+            <div class="pane" id="pane-dev">
+              <div class="blk">
+                <div class="kv">
+                  <div class="row"><span class="k">书房 PC</span><span class="v">本机 · Windows · <span class="mono">A3F9-C21B</span></span></div>
+                  <div class="row"><span class="k">Pixel 7</span><span class="v">Android 15 · 可达 · <span class="mono">7C2E-90A4</span></span></div>
+                  <div class="row"><span class="k">出差本</span><span class="v">Windows 11 · 上次 2 天前</span></div>
+                </div>
+              </div>
+              <div class="blk">
+                <span class="label">这个空间的段</span>
+                <div class="log">
+                  <div class="log-item"><span class="t">11-20</span><span>书房 PC 起头，<span class="s">86 条</span></span></div>
+                  <div class="log-item"><span class="t">11-28</span><span>出差本独立记录，<span class="s">42 条</span></span></div>
+                </div>
+              </div>
+              <div class="note">
+                <svg class="ic sm"><use href="#i-clock"/></svg>
+                <span>段与段之间按「段首条时间」排序，不按消息时间交错——否则会拼出没发生过的对话。</span>
+              </div>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </div>
+
+  <div class="caption">
+    <span><b>焦点：</b>消息流永远居中、最大 620px，宽屏不拉成一行字。</span>
+    <span><b>待办：</b>琥珀色只出现在「还没拿到的东西」上。</span>
+    <span><b>离线：</b>用灰，不用红——离线是常态，不是错误。</span>
+    <span><b>入口：</b>邀请码在右栏常驻，不必翻设置。</span>
+  </div>
+</div>
+
+<div class="toast" id="toast">已复制</div>
+
+<script>
+  // 自适应缩放：窗口固定 1360，按可用宽度等比缩，保证像素比例不变
+  const win = document.getElementById('win');
+  const fit = () => {
+    const avail = Math.min(window.innerWidth - 48, 1360);
+    const s = Math.min(1, avail / 1360);
+    win.style.transform = `scale(${s})`;
+    win.style.marginBottom = `${(s - 1) * 840}px`;
+  };
+  window.addEventListener('resize', fit);
+  fit();
+
+  // ?theme=dark 直接进深色
+  if (new URLSearchParams(location.search).get('theme') === 'dark') {
+    document.documentElement.dataset.theme = 'dark';
+    document.getElementById('themeBtn').textContent = '浅色';
+  }
+
+  // 主题
+  const themeBtn = document.getElementById('themeBtn');
+  themeBtn.addEventListener('click', () => {
+    const dark = document.documentElement.dataset.theme === 'dark';
+    document.documentElement.dataset.theme = dark ? 'light' : 'dark';
+    themeBtn.textContent = dark ? '深色' : '浅色';
+  });
+
+  // 右栏页签
+  document.querySelectorAll('.tab').forEach((t) => {
+    t.addEventListener('click', () => {
+      document.querySelectorAll('.tab').forEach((x) => x.classList.remove('is-on'));
+      document.querySelectorAll('.pane').forEach((x) => x.classList.remove('is-on'));
+      t.classList.add('is-on');
+      document.getElementById('pane-' + t.dataset.tab).classList.add('is-on');
+    });
+  });
+
+  // 复制码
+  const toast = document.getElementById('toast');
+  const showToast = (msg) => {
+    toast.textContent = msg;
+    toast.classList.add('is-on');
+    clearTimeout(showToast._t);
+    showToast._t = setTimeout(() => toast.classList.remove('is-on'), 1600);
+  };
+  document.getElementById('copyBtn').addEventListener('click', () => {
+    navigator.clipboard?.writeText('K7M9-XD4B').catch(() => {});
+    showToast('邀请码已复制');
+  });
+
+  // 同步按钮转一圈
+  document.getElementById('syncBtn').addEventListener('click', (e) => {
+    const svg = e.currentTarget.querySelector('svg');
+    svg.classList.remove('spin');
+    void svg.offsetWidth;
+    svg.classList.add('spin');
+    setTimeout(() => showToast('已与 Pixel 7 交换：收 3 · 发 0'), 700);
+  });
+</script>
+</body>
+</html>

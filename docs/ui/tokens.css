@@ -1,0 +1,455 @@
+/* ============================================================
+   CozyLink · 设计令牌 (Design Tokens)
+   “纸与墨”：暖纸底、墨绿主色、琥珀表待办、砖红表阻断。
+   所有颜色成对给出前景/背景，暗色主题只换值不换语义。
+   ============================================================ */
+
+:root {
+  color-scheme: light;
+
+  /* 纸 —— 画布与容器 */
+  --paper: #f4f1e9;
+  --paper-deep: #ece8dc;
+  --surface: #ffffff;
+  --sunken: #faf8f2;
+
+  /* 墨 —— 文字四级 */
+  --ink: #17211d;
+  --ink-2: #3b4843;
+  --ink-3: #56645d;
+  --ink-4: #62706a;
+
+  /* 线 —— 只用于分隔，不做装饰 */
+  --line: #e7e2d6;
+  --line-2: #d3ccbc;
+
+  /* 苔绿 —— 主色 / 已同步 / 可操作 */
+  --moss: #2f5b4c;
+  --moss-deep: #254a3e;
+  --moss-soft: #e6efe9;
+  --moss-tint: #f2f7f3;
+  --moss-ink: #1c3b30;
+
+  /* 琥珀 —— 待办 / 待同步 / 可续传 */
+  --amber: #b0702c;
+  --amber-soft: #f9ebd8;
+  --amber-ink: #7a4a16;
+
+  /* 砖红 —— 阻断 / 失败 */
+  --brick: #a6483c;
+  --brick-soft: #f8e4e0;
+
+  /* 石灰 —— 离线 / 不可达（中性，不用红） */
+  --slate: #5e6c76;
+  --slate-soft: #edf0f1;
+
+  /* 阴影 —— 三级，越低越贴纸 */
+  --shadow-1: 0 1px 2px rgba(23, 33, 29, 0.06), 0 1px 1px rgba(23, 33, 29, 0.04);
+  --shadow-2: 0 10px 28px -10px rgba(23, 33, 29, 0.22), 0 2px 6px rgba(23, 33, 29, 0.05);
+  --shadow-3: 0 30px 70px -24px rgba(23, 33, 29, 0.34), 0 8px 24px -12px rgba(23, 33, 29, 0.14);
+
+  /* 圆角 */
+  --r-xs: 6px;
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-lg: 16px;
+  --r-xl: 22px;
+
+  /* 字体 */
+  --f-sans: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI",
+    "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --f-serif: "Songti SC", "Source Han Serif SC", "Noto Serif CJK SC", "STSong", "SimSun", serif;
+  --f-mono: ui-monospace, "Cascadia Mono", "JetBrains Mono", "SF Mono", Consolas, monospace;
+
+  --ease: cubic-bezier(0.2, 0.7, 0.3, 1);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --paper: #0e1412;
+  --paper-deep: #0a100e;
+  --surface: #161e1b;
+  --sunken: #121917;
+
+  --ink: #eef1ec;
+  --ink-2: #c4cdc7;
+  --ink-3: #93a09a;
+  --ink-4: #76847e;
+
+  --line: #25312c;
+  --line-2: #35443e;
+
+  --moss: #8cc7a9;
+  --moss-deep: #a7d6bd;
+  --moss-soft: #1d2e27;
+  --moss-tint: #16221d;
+  --moss-ink: #cdebdc;
+
+  --amber: #dfa76b;
+  --amber-soft: #2c2419;
+  --amber-ink: #f0c795;
+
+  --brick: #da877c;
+  --brick-soft: #2b1c1a;
+
+  --slate: #8c9aa4;
+  --slate-soft: #1c252a;
+
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.5);
+  --shadow-2: 0 12px 30px -12px rgba(0, 0, 0, 0.7), 0 2px 6px rgba(0, 0, 0, 0.4);
+  --shadow-3: 0 34px 80px -28px rgba(0, 0, 0, 0.8), 0 8px 24px -12px rgba(0, 0, 0, 0.6);
+}
+
+/* ------------------------------------------------------------
+   基础
+   ------------------------------------------------------------ */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+}
+
+body {
+  font-family: var(--f-sans);
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--ink);
+  background: var(--paper);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+
+::selection {
+  background: var(--moss-soft);
+}
+
+.scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-2) transparent;
+}
+.scroll::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+.scroll::-webkit-scrollbar-thumb {
+  background: var(--line-2);
+  border-radius: 99px;
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+.scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* ------------------------------------------------------------
+   排版工具
+   ------------------------------------------------------------ */
+.serif {
+  font-family: var(--f-serif);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.mono {
+  font-family: var(--f-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+.label {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink-4);
+}
+
+.muted {
+  color: var(--ink-3);
+}
+
+/* ------------------------------------------------------------
+   按钮
+   ------------------------------------------------------------ */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background 0.15s var(--ease), border-color 0.15s var(--ease),
+    color 0.15s var(--ease), transform 0.15s var(--ease);
+}
+.btn:active {
+  transform: translateY(0.5px);
+}
+
+.btn--primary {
+  background: var(--moss);
+  color: #fff;
+}
+.btn--primary:hover {
+  background: var(--moss-deep);
+}
+[data-theme="dark"] .btn--primary {
+  color: #0e1412;
+}
+
+.btn--ghost {
+  background: var(--surface);
+  border-color: var(--line-2);
+  color: var(--ink-2);
+}
+.btn--ghost:hover {
+  background: var(--sunken);
+  border-color: var(--ink-4);
+}
+
+.btn--quiet {
+  color: var(--ink-3);
+}
+.btn--quiet:hover {
+  background: var(--sunken);
+  color: var(--ink);
+}
+
+.btn--sm {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+  border-radius: var(--r-xs);
+}
+
+.btn:disabled,
+.btn[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.icon-btn {
+  width: 34px;
+  height: 34px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: var(--r-sm);
+  color: var(--ink-3);
+  transition: background 0.15s var(--ease), color 0.15s var(--ease);
+}
+.icon-btn:hover {
+  background: var(--sunken);
+  color: var(--ink);
+}
+
+/* ------------------------------------------------------------
+   标签 / 状态点
+   ------------------------------------------------------------ */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--r-xs);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+.chip--moss {
+  background: var(--moss-soft);
+  color: var(--moss-ink);
+}
+.chip--amber {
+  background: var(--amber-soft);
+  color: var(--amber-ink);
+}
+.chip--slate {
+  background: var(--slate-soft);
+  color: var(--slate);
+}
+.chip--brick {
+  background: var(--brick-soft);
+  color: var(--brick);
+}
+.chip--line {
+  border: 1px solid var(--line);
+  color: var(--ink-3);
+  background: var(--surface);
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 99px;
+  background: currentColor;
+  display: inline-block;
+  flex: none;
+}
+
+/* ------------------------------------------------------------
+   码牌：邀请码的唯一形态（等宽、分组、虚线）
+   ------------------------------------------------------------ */
+.code-plate {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px dashed var(--line-2);
+  border-radius: var(--r-sm);
+  background: var(--sunken);
+}
+.code-plate .code {
+  font-family: var(--f-mono);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  color: var(--ink);
+}
+.code-plate .spacer {
+  flex: 1;
+}
+
+/* 码强度：四段 */
+.strength {
+  display: flex;
+  gap: 3px;
+}
+.strength i {
+  width: 18px;
+  height: 3px;
+  border-radius: 99px;
+  background: var(--line-2);
+  display: block;
+}
+.strength i.on {
+  background: var(--moss);
+}
+.strength.is-weak i.on {
+  background: var(--brick);
+}
+.strength.is-ok i.on {
+  background: var(--amber);
+}
+
+/* ------------------------------------------------------------
+   附件类型图标底座
+   ------------------------------------------------------------ */
+.fileglyph {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  background: var(--slate-soft);
+  color: var(--slate);
+}
+.fileglyph--image {
+  background: var(--moss-soft);
+  color: var(--moss);
+}
+.fileglyph--doc {
+  background: var(--brick-soft);
+  color: var(--brick);
+}
+.fileglyph--zip {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+.fileglyph--media {
+  background: var(--moss-tint);
+  color: var(--moss);
+}
+
+/* ------------------------------------------------------------
+   进度条：2px，不抢注意力
+   ------------------------------------------------------------ */
+.bar {
+  height: 3px;
+  border-radius: 99px;
+  background: var(--line);
+  overflow: hidden;
+}
+.bar > i {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+  background: var(--amber);
+  transition: width 0.3s var(--ease);
+}
+.bar.is-done > i {
+  background: var(--moss);
+}
+
+/* ------------------------------------------------------------
+   Toast
+   ------------------------------------------------------------ */
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 26px;
+  transform: translate(-50%, 12px);
+  padding: 8px 14px;
+  border-radius: 99px;
+  background: var(--ink);
+  color: var(--paper);
+  font-size: 12.5px;
+  font-weight: 500;
+  box-shadow: var(--shadow-2);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s var(--ease), transform 0.2s var(--ease);
+  z-index: 90;
+}
+.toast.is-on {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+/* 无障碍：可见焦点 */
+:focus-visible {
+  outline: 2px solid var(--moss);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

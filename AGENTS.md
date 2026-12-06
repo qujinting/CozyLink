@@ -213,10 +213,29 @@ adb install -r app/build/app/outputs/flutter-apk/app-debug.apk
 
 ## 8. 待办（优先级）
 
+界面设计在 `docs/ui/`（`index.html` 是规范，`mobile.html` / `desktop.html` 是原型，`tokens.css` 是令牌）。
+它建议的顺序「先主题 → 再时间线语义 → 最后断点分叉」成立，按下面位置插队：
+
 1. **P0 真机联调**：安卓已跑通模拟器，缺真机验证 mDNS（模拟器在 NAT 后测不了）
-2. **P1 传输独立数据连接**：附件与控制帧共用一条 TLS 连接，大文件期间消息会排队
-3. P1 二维码邀请、实时阶段内传附件
-4. P2 离线包导出导入、托盘驻留
+2. **UI-A 主题基线**（半天，现在做，M1 尾巴）：照 `tokens.css` 建 `app/lib/theme.dart`
+   （纸/面/墨/苔绿/琥珀/石灰/砖红 + 等宽数字 + 圆角 6/10/14 + `NoSplash`），替掉 `main.dart` 的
+   seed，顺手统一 SnackBar/按钮/状态标签。**不动布局**，风险最低
+3. **UI-B 时间线模型**（1 天，紧跟 UI-A）：`sealed class TimelineItem { MsgItem | SegmentItem }`，
+   段分隔是列表 item，不在 bubble 里判断。前置只需让 `message_json` 增补 `segment_id` /
+   `segment_start_ts`（库里 `segment` 表已有，纯加字段）；段分隔的设备名取段首条消息的 sender
+4. **P1 传输独立数据连接**：附件与控制帧共用一条 TLS 连接，大文件期间消息会排队
+5. **UI-C 断点分叉 + 传输页**（2~3 天，M2 开头）：900 断点 → 桌面三栏 / 手机单栈 + 底部导航；
+   新增传输页复用 `transfer.list` 与 `pending`，输码从对话框提成整页。**必须在 UI-B 之后**，
+   否则两套列表模型并存，返工两次
+6. P1 二维码邀请、实时阶段内传附件
+7. P2 离线包导出导入、托盘驻留
+
+**UI-D（不排期）**：设计稿有「设备 / 设置 / 诊断」入口，但 `docs/01` 还没有对应 FR（重命名、
+撤销授权、端口与防火墙说明）。先补需求再动手，别照着原型直接写界面。
+
+**为什么 UI-A/B 现在做、UI-C 放到 M2**：A 只是换令牌，能立刻把现有两页拉到终稿水准且不碰逻辑；
+B 是语义层改动，搜索/上下文/未读都要按它索引，越晚越贵；C 依赖 B 的 item 模型，而它要用的
+`transfer.list`、`transfer.progress`、`peer_addr` 已经齐了，放到 M2 开头正好接得上。
 
 ## 9. 变更日志（只追加，一行一条）
 
@@ -239,6 +258,7 @@ adb install -r app/build/app/outputs/flutter-apk/app-debug.apk
 - 2026-12-06 界面设计：`docs/ui/` 桌面端三栏 + 手机端四屏原型、设计令牌与规范页（纯静态）
 - 2026-12-06 blurhash 占位：源离线时显示模糊预览（4×3 分量，Dart 手写解码器 + 冒烟往返自检）；老库自动补列；59 tests
 - 2026-12-06 全文搜索（FTS trigram + LIKE 兜底，含文件名）+ 会话页搜索态与上下文弹窗；CLI 新增 `say`；修"打开会话不贴底"；64 tests
+- 2026-12-06 界面设计 v1 入库（`docs/ui/`）：落地顺序定为 UI-A 主题 → UI-B 时间线模型（M1）→ UI-C 断点分叉（M2）；设备/设置页先补需求
 
 ## 10. 维护规则
 
