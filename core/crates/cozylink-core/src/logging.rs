@@ -5,12 +5,15 @@
 //!   - 桌面只是"打几行字"，不值得为它多拉一个 crate。
 //!   两边共用一个 `log::Log` 实现，业务代码只写 `log::info!` 这类宏。
 //!
+//! 另外始终留一份最近 [`RING_CAP`] 条在内存环形缓冲里：诊断页据此在应用内看日志，
+//! 安卓用户不用接 adb。**只在内存**，不落盘、不上报。
+//!
 //! **安全底线（写日志前先想一眼）**：
 //!   - 永不打印邀请码、`space_key`、消息正文。码即密钥，进 logcat 等于泄露。
 //!   - 设备/空间一律打 8 位 hex 前缀：够定位，不够复原。
 //!   - 文件路径可以打（诊断需要），但不打文件内容。
 
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 use log::{Level, LevelFilter, Log, Metadata, Record};
@@ -21,6 +24,101 @@ const TAG: &str = "CozyLink";
 
 static INSTALLED: OnceLock<LevelFilter> = OnceLock::new();
 static START: OnceLock<Instant> = OnceLock::new();
+
+/// 环里最多留多少条。诊断页一次最多展示这么多，够看清"最后发生了什么"。
+const RING_CAP: usize = 300;
+/// 单条留多少字节。日志是给人看的，不是给机器解析的，截断比爆内存好。
+const LINE_CAP: usize = 600;
+
+/// 环形缓冲里的一行。`seq` 单调递增，UI 靠它做增量拉取。
+#[derive(Clone, Debug)]
+pub struct Line {
+    pub seq: u64,
+    pub ms: u128,
+    pub level: Level,
+    pub target: String,
+    pub msg: String,
+}
+
+impl Line {
+    /// `E` / `W` / `I` / `D` / `T`，与桌面 stderr 的单字母对齐
+    pub fn tag(&self) -> &'static str {
+        match self.level {
+            Level::Error => "E",
+            Level::Warn => "W",
+            Level::Info => "I",
+            Level::Debug => "D",
+            Level::Trace => "T",
+        }
+    }
+}
+
+struct Ring {
+    seq: u64,
+    items: std::collections::VecDeque<Line>,
+}
+
+static RING: OnceLock<Mutex<Ring>> = OnceLock::new();
+
+fn ring() -> &'static Mutex<Ring> {
+    RING.get_or_init(|| {
+        Mutex::new(Ring {
+            seq: 0,
+            items: std::collections::VecDeque::with_capacity(RING_CAP),
+        })
+    })
+}
+
+/// 记一行到环形缓冲。诊断页的数据源，**不落盘**（FR-8.4 零遥测）。
+fn keep(level: Level, target: &str, msg: &str) {
+    let mut r = match ring().lock() {
+        Ok(g) => g,
+        // 环形缓冲是可丢的：真中毒了也不能因为日志让业务线程 panic
+        Err(e) => e.into_inner(),
+    };
+    r.seq += 1;
+    let seq_now = r.seq;
+    let mut msg = msg.to_string();
+    if msg.len() > LINE_CAP {
+        // 按字符边界裁，避免切出半个 UTF-8
+        let cut = msg.char_indices().take_while(|(i, _)| *i <= LINE_CAP).last();
+        msg.truncate(cut.map(|(i, c)| i + c.len_utf8()).unwrap_or(0));
+        msg.push('…');
+    }
+    r.items.push_back(Line {
+        seq: seq_now,
+        ms: START.get().map(|s| s.elapsed().as_millis()).unwrap_or(0),
+        level,
+        target: target.to_string(),
+        msg,
+    });
+    while r.items.len() > RING_CAP {
+        r.items.pop_front();
+    }
+}
+
+/// 最近 `limit` 条（时间升序）。`limit` 为 0 或超过容量时给全部。
+pub fn recent(limit: usize) -> Vec<Line> {
+    let r = match ring().lock() {
+        Ok(g) => g,
+        Err(e) => e.into_inner(),
+    };
+    let n = if limit == 0 || limit >= r.items.len() {
+        r.items.len()
+    } else {
+        limit
+    };
+    r.items.iter().skip(r.items.len() - n).cloned().collect()
+}
+
+/// `seq` 之后的新行，给"边看边刷"的界面用。
+pub fn since(seq: u64) -> Vec<Line> {
+    let r = match ring().lock() {
+        Ok(g) => g,
+        Err(e) => e.into_inner(),
+    };
+    r.items.iter().filter(|l| l.seq > seq).cloned().collect()
+}
 
 /// 第三方模块的单独上限。
 ///
@@ -109,6 +207,8 @@ pub fn default_level(debug_build: bool) -> LevelFilter {
 fn emit(level: Level, target: &str, msg: &str) {
     use std::ffi::CString;
 
+    keep(level, target, msg);
+
     // 与 <android/log.h> 的 android_LogPriority 对齐
     let prio: i32 = match level {
         Level::Error => 6,
@@ -148,6 +248,7 @@ extern "C" {
 /// 桌面/其它平台：stderr。带相对启动时间的毫秒数，方便对时序。
 #[cfg(not(target_os = "android"))]
 fn emit(level: Level, target: &str, msg: &str) {
+    keep(level, target, msg);
     let ms = START.get().map(|s| s.elapsed().as_millis()).unwrap_or(0);
     let tag = match level {
         Level::Error => "E",
@@ -205,5 +306,39 @@ mod tests {
         assert_eq!(cap_for("cozylink_core::sync"), LevelFilter::Trace);
         // 名字相近的不能被误伤
         assert_eq!(cap_for("mdns_sd_extra"), LevelFilter::Trace);
+    }
+
+    #[test]
+    fn ring_keeps_newest_and_trims() {
+        // 环形缓冲是全局的，测试里只验"最近这么多条"的自洽性，不假设起点为空
+        for i in 0..(RING_CAP + 40) {
+            keep(Level::Info, "test::ring", &format!("行 {i}"));
+        }
+        let all = recent(0);
+        assert_eq!(all.len(), RING_CAP, "超出容量应当从前淘汰");
+        assert_eq!(all.last().unwrap().msg, format!("行 {}", RING_CAP + 39));
+        // seq 单调递增
+        assert!(all.windows(2).all(|w| w[0].seq < w[1].seq));
+    }
+
+    #[test]
+    fn since_returns_only_newer_lines() {
+        keep(Level::Warn, "test::since", "甲");
+        let tail = recent(1);
+        let mark = tail[0].seq;
+        keep(Level::Warn, "test::since", "乙");
+        let fresh = since(mark);
+        assert_eq!(fresh.len(), 1);
+        assert_eq!(fresh[0].msg, "乙");
+        assert_eq!(fresh[0].tag(), "W");
+    }
+
+    #[test]
+    fn long_lines_are_truncated_on_char_boundary() {
+        // 中文占 3 字节，截断必须落在字符边界上，否则是乱码
+        keep(Level::Info, "test::long", &"测".repeat(LINE_CAP));
+        let last = recent(1).pop().unwrap();
+        assert!(last.msg.ends_with('…'));
+        assert!(last.msg.len() <= LINE_CAP + 8, "留下的是 {} 字节", last.msg.len());
     }
 }

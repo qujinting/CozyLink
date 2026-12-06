@@ -57,9 +57,19 @@ Flutter 3.50 UI（dart:ffi，无 codegen）｜ Rust 1.100 核心（cdylib + 手�
   中断的传输在清单里显示"可续传"，点「继续」接着传
 - 界面外壳（UI-C）：`screens/shell.dart` 按 900 断点分叉 —— 桌面三栏（导轨 64 自绘 + 空间列表 292 +
   会话 + 右栏 300「概览/待收/设备」）/ 手机单栈（`NavigationBar` 58 + 四页签，会话页推路由、不显示导航）；
-  `screens/transfer_screen.dart`（待收清单 + 续传 + 全部下载）、`devices_screen.dart`（只读，
-  重命名/撤销授权要等权限事件模型）、`settings_screen.dart`（保活开关/端口/关于）、
-  `join_screen.dart`（输码整页，替换原对话框）、`space_list.dart`（两端共用的空间列表 + 码牌 + 复制）
+  `screens/transfer_screen.dart`（待收清单 + 续传 + 全部下载）、`join_screen.dart`（输码整页，
+  替换原对话框）、`space_list.dart`（两端共用的空间列表 + 码牌 + 复制）
+- 设备 / 设置 / 诊断三页（UI-D，需求 FR-11）：
+  - 设备页可给对端起本地别名（`peer.alias` → `setting` 的 `peer_name:*`，重启仍在），标题优先显示别名、
+    对端自称降为副标题；撤销授权仍未做（要签名事件 + 密钥轮换，M3）
+  - 设置页可改本机名（`device.rename` → `setting.device_name`，开库时优先于宿主传的主机名；
+    正在广播时自动 stop→start 换 mDNS 名）；没有语言/头像/主题这类假开关
+  - 诊断页（`screens/diagnostics_screen.dart`）一屏给出地址/端口/指纹/库路径/坐标/最近日志，
+    一个对端都没有时给 AP 隔离 / 防火墙 / 公用网络的排查清单；日志可一键复制
+- 日志环形缓冲：`logging` 除了 logcat/stderr 还留最近 300 条在内存（`recent()` / `since(seq)`），
+  `diag.log{since}` 增量取；**只在内存不落盘**，关应用即清空
+- 本机地址探测：`netinfo::local_addrs()` 用 UDP `connect` 探默认路由拿源地址（不发包、不加 C 依赖），
+  多网卡/VPN 环境下可能只给出正在用的那张——诊断页有对应说明
 - 时间线模型：`app/lib/timeline.dart` 的 `sealed TimelineItem { MsgItem | SegmentItem }`；
   段分隔条按 segment_id 分组自动生成（第一段不出），文案带设备名/起始时间/条数，琥珀底。
   引擎 `message_json` 增补 `segment_id` + `segment_start_ts`（库里 segment 表已有，纯加字段）
@@ -100,9 +110,8 @@ Flutter 3.50 UI（dart:ffi，无 codegen）｜ Rust 1.100 核心（cdylib + 手�
   点一条弹「当时的上下文」（前后各 2 条）
 - 二维码、托盘、安装包
 - 安卓 APK 未随本轮 Rust 改动重编（`.so` 是构建产物，不跟着提交）
-- 设计稿尚未落到 Flutter：`app/lib` 仍是默认 M3 样式，原型与令牌在 `docs/ui/`
 
-**测试**：65 passing（Rust），`cargo build` 与 `flutter analyze` 均零 warning；
+**测试**：71 passing（Rust），`cargo build` 与 `flutter analyze` 均零 warning；
 `dart run tool/ffi_smoke.dart` 含一段两台引擎直连的附件链路冒烟（清单 → 进度事件 → 清空）。
 
 ## 5. 怎么跑
@@ -205,6 +214,10 @@ adb install -r app/build/app/outputs/flutter-apk/app-debug.apk
 32. **`fontFamilyFallback` 里写不存在的字体不会报错，只会静默退化**。设计稿标题是衬线（宋体系），
     但安卓模拟器上 `fc-list | grep serif` 是 0 条 —— 空间名最终仍是黑体。要真上衬线得自带字体文件
     （多几 MB），当前决定：桌面走系统宋体、安卓退化黑体，不为标题体积买单。
+33. **验证新页面别靠模拟鼠标点窗口**。截图用 GDI `PrintWindow(flag=2)` 能抓到后台窗口，但点击
+    （`PostMessage` 或 `mouse_event`）在窗口不是前台时一律无效——`SetForegroundWindow` 会被前台
+    锁挡住（全屏游戏占了前台就必然失败）。省事的办法：临时改 `shell.dart` 的 `_tab` 初始值
+    （或把该页签的组件换掉）→ 构建 → 截图 → 还原，`git status` 确认没留下改动。
 
 ## 7. 协议速查（改协议前必看）
 
@@ -281,6 +294,7 @@ B 是语义层改动，搜索/上下文/未读都要按它索引，越晚越贵�
 - 2026-12-06 UI-C 断点分叉：桌面三栏 / 手机单栈 + 传输页 + 设备页 + 设置页 + 输码整页；桌面默认选中首个空间
 - 2026-12-06 UI-B 时间线模型：段分隔成为列表项（`TimelineItem`），引擎补 segment 字段；会话列表改 reverse 贴底；65 tests
 - 2026-12-06 UI-A 主题基线：`theme.dart` 令牌 + 深浅两套；气泡/状态色/FAB/SnackBar 对齐设计，模拟器深浅各验一遍
+- 2026-12-06 需求 v0.7（FR-11 三页契约）；设备页可起本地别名、设置页可改本机名、新增诊断页 + 内存日志环形缓冲（`diag.get`/`diag.log`），Windows 逐页截图核对；71 tests
 
 ## 10. 维护规则
 

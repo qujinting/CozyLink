@@ -25,6 +25,7 @@ use cozylink_core::app::Service;
 use cozylink_core::discovery::{Announce, Discovery, DiscoveryEvent, Peer};
 use cozylink_core::event::open_payload;
 use cozylink_core::live::{self, LiveHandle, LiveOptions};
+use cozylink_core::logging;
 use cozylink_core::space::DerivedSpace;
 use cozylink_core::store::Store;
 use cozylink_core::sync::{self, Ctx};
@@ -106,6 +107,13 @@ impl Engine {
 
         let svc = Service::open(&db).map_err(|e| format!("打开数据库失败：{e}"))?;
 
+        // 用户在设置页改过的名字存在库里，优先于宿主给的默认名（默认名是主机名，
+        // 每次启动都会传进来；不这样处理，改名活不过一次重启）。
+        let name = match svc.store().get_setting("device_name") {
+            Ok(Some(saved)) if !saved.trim().is_empty() => saved,
+            _ => name,
+        };
+
         let (tx, rx) = mpsc::unbounded_channel();
 
         let driver = std::thread::Builder::new()
@@ -166,6 +174,8 @@ struct State {
     /// 上次连成功的地址（device_id → addr）。mDNS 不可用或被隔离时，
     /// 这是唯一能找回附件的线索，重启后也要还在。
     known: BTreeMap<[u8; 8], String>,
+    /// 用户给对端起的本地名字（device_id → 别名）。只影响本机显示，不进事件、不同步。
+    alias: BTreeMap<[u8; 8], String>,
     disc_task: Option<tokio::task::JoinHandle<()>>,
     accept_task: Option<tokio::task::JoinHandle<()>>,
     /// 发现事件统一从这里回到驱动循环，避免跨 await 持锁
@@ -199,6 +209,7 @@ fn driver(
         let (msg_tx, mut msg_rx) = mpsc::unbounded_channel::<Value>();
 
         let known = load_known(&svc.store());
+        let alias = load_aliases(&svc.store());
 
         let mut state = State {
             svc,
@@ -208,6 +219,7 @@ fn driver(
             port: 0,
             peers: BTreeMap::new(),
             known,
+            alias,
             disc_task: None,
             accept_task: None,
             disc_tx,
@@ -289,6 +301,25 @@ fn load_known(store: &Store) -> BTreeMap<[u8; 8], String> {
     out
 }
 
+/// 从 setting 里恢复"用户给对端起的本地名字"
+fn load_aliases(store: &Store) -> BTreeMap<[u8; 8], String> {
+    let mut out = BTreeMap::new();
+    let Ok(rows) = store.settings_with_prefix("peer_name:") else {
+        return out;
+    };
+    for (key, name) in rows {
+        let Some(hexid) = key.strip_prefix("peer_name:") else {
+            continue;
+        };
+        if let Ok(bytes) = hex::decode(hexid) {
+            if let Ok(id) = <[u8; 8]>::try_from(bytes.as_slice()) {
+                out.insert(id, name);
+            }
+        }
+    }
+    out
+}
+
 fn apply_discovery(state: &mut State, ev: DiscoveryEvent) -> Option<Value> {    match ev {
         DiscoveryEvent::PeerUp(p) => {
             log::info!(
@@ -302,9 +333,10 @@ fn apply_discovery(state: &mut State, ev: DiscoveryEvent) -> Option<Value> {    
             // 广播里的地址比"上次连过的"更可信，顺手更新
             state.remember_peer(&p.device_id, &p.addr_str());
             state.peers.insert(p.device_id, p.clone());
+            let alias = state.alias.get(&p.device_id).cloned();
             Some(json!({
                 "v": 1, "type": "event", "kind": "peer.up",
-                "data": peer_json(&p),
+                "data": peer_json(&p, alias.as_deref()),
             }))
         }
         DiscoveryEvent::PeerDown(id) => {
@@ -350,10 +382,12 @@ fn message_json(m: &cozylink_core::app::MessageView) -> Value {
     })
 }
 
-fn peer_json(p: &Peer) -> Value {
+/// `alias` 是用户在本机起的名字。界面优先显示它，没有才用 mDNS 广播名。
+fn peer_json(p: &Peer, alias: Option<&str>) -> Value {
     json!({
         "device_id": p.id_hex(),
         "name": p.name,
+        "alias": alias,
         "platform": p.platform,
         "addr": p.addr_str(),
         "port": p.port,
@@ -905,12 +939,17 @@ async fn call(state: &mut State, method: &str, p: &Value) -> ApiResult {
 
         // 列表 = 此刻 mDNS 看到的 + 上次连过的（后者标 known，地址仍可用）
         "peer.list" => {
-            let mut out: Vec<Value> = state.peers.values().map(peer_json).collect();
+            let mut out: Vec<Value> = state
+                .peers
+                .values()
+                .map(|p| peer_json(p, state.alias.get(&p.device_id).map(String::as_str)))
+                .collect();
             for (id, addr) in &state.known {
                 if !state.peers.contains_key(id) {
                     out.push(json!({
                         "device_id": hex::encode(id),
                         "name": format!("上次连接 {}", hex::encode(&id[..2])),
+                        "alias": state.alias.get(id).cloned(),
                         "platform": "",
                         "addr": addr,
                         "port": 0,
@@ -921,6 +960,96 @@ async fn call(state: &mut State, method: &str, p: &Value) -> ApiResult {
                 }
             }
             Ok(Value::Array(out))
+        }
+
+        // 给对端起个本机看得懂的名字。只写本地 setting，不产生事件、不通知对端：
+        // 对端叫什么由对端自己决定，我们只在本地贴标签。
+        "peer.alias" => {
+            let id = device_param(p)?;
+            let name = p
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let key = format!("peer_name:{}", hex::encode(id));
+            if name.is_empty() {
+                state
+                    .svc
+                    .store()
+                    .delete_setting(&key)
+                    .map_err(|e| ApiError::new("db", format!("{e}")))?;
+                state.alias.remove(&id);
+                log::info!("清除设备 {} 的本地别名", hex::encode(&id[..4]));
+            } else {
+                if name.chars().count() > 32 {
+                    return Err(ApiError::new("bad_request", "别名最多 32 个字"));
+                }
+                state
+                    .svc
+                    .store()
+                    .put_setting(&key, &name)
+                    .map_err(|e| ApiError::new("db", format!("{e}")))?;
+                state.alias.insert(id, name.clone());
+                log::info!("设备 {} 改叫「{name}」（仅本机）", hex::encode(&id[..4]));
+            }
+            Ok(json!({
+                "device_id": hex::encode(id),
+                "alias": state.alias.get(&id).cloned(),
+            }))
+        }
+
+        // 改本机名：写库（下次启动仍然生效），若正在广播则需要重启广播才换名
+        "device.rename" => {
+            let name = str_param(p, "name")?.trim().to_string();
+            if name.is_empty() {
+                return Err(ApiError::new("bad_request", "名称不能为空"));
+            }
+            if name.chars().count() > 32 {
+                return Err(ApiError::new("bad_request", "名称最多 32 个字"));
+            }
+            state
+                .svc
+                .store()
+                .put_setting("device_name", &name)
+                .map_err(|e| ApiError::new("db", format!("{e}")))?;
+            state.name = name.clone();
+            log::info!("本机名称改为「{name}」");
+            Ok(json!({ "name": name, "restart_required": state.started }))
+        }
+
+        // 诊断页：一次拿全"现在是什么状态"。不联网、不写库，纯读。
+        "diag.get" => {
+            let addrs = cozylink_core::netinfo::local_addrs();
+            Ok(json!({
+                "device_id": hex::encode(state.svc.device_id()),
+                "home_id": hex::encode(state.svc.home_id()),
+                "name": state.name,
+                "platform": platform_tag(),
+                "started": state.started,
+                "port": state.port,
+                "db": state.db_path,
+                "addrs": addrs.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+                "addr_text": cozylink_core::netinfo::addrs_text(&addrs),
+                "spaces": state.svc.spaces().len(),
+                "peers": state.peers.len(),
+                "known": state.known.len(),
+                "sessions": state.live.borrow().len(),
+            }))
+        }
+
+        // 内存里的最近日志（不落盘）。`since` 传上一批的最后一个 seq 即可增量拿。
+        "diag.log" => {
+            let since = p.get("since").and_then(Value::as_u64).unwrap_or(0);
+            let lines = if since > 0 {
+                logging::since(since)
+            } else {
+                logging::recent(0)
+            };
+            Ok(json!({
+                "since": lines.last().map(|l| l.seq).unwrap_or(since),
+                "lines": lines.iter().map(log_line_json).collect::<Vec<_>>(),
+            }))
         }
 
         // 直连某个地址同步一次：手填 IP 的入口，也是 mDNS 失效时的兜底
@@ -1220,6 +1349,24 @@ fn space_param(p: &Value) -> std::result::Result<[u8; 8], ApiError> {
     <[u8; 8]>::try_from(bytes.as_slice())
         .map_err(|_| ApiError::new("bad_request", "space 需 8 字节"))
 }
+
+fn device_param(p: &Value) -> std::result::Result<[u8; 8], ApiError> {
+    let raw = str_param(p, "device_id")?;
+    let bytes = hex::decode(raw).map_err(|_| ApiError::new("bad_request", "device_id 应为 hex"))?;
+    <[u8; 8]>::try_from(bytes.as_slice())
+        .map_err(|_| ApiError::new("bad_request", "device_id 需 8 字节"))
+}
+
+fn log_line_json(l: &logging::Line) -> Value {
+    json!({
+        "seq": l.seq,
+        "ms": l.ms,
+        "tag": l.tag(),
+        "target": l.target,
+        "msg": l.msg,
+    })
+}
+
 
 fn platform_tag() -> &'static str {
     if cfg!(target_os = "windows") {

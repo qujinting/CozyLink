@@ -6,8 +6,8 @@ import '../theme.dart';
 
 /// 设备页：本机身份 + 见过的对端。
 ///
-/// 这里只读。重命名 / 撤销授权属于需求里还没有的事件模型（权限变更按 Lamport 收敛），
-/// 先不摆假按钮。
+/// 能做的只有两件：给对端起个本地名字、复制设备号。撤销授权 / 设为中转需要
+/// 签名事件与密钥轮换（需求 FR-1.5 / FR-1.7，M3 才做），所以这里不摆那些按钮。
 class DevicesScreen extends StatelessWidget {
   const DevicesScreen({super.key, required this.state});
 
@@ -75,15 +75,77 @@ class DevicesScreen extends StatelessWidget {
               ),
             )
           else
-            for (final p in online) _peer(t, theme, p, online: true),
+            for (final p in online) _peer(context, t, theme, p, online: true),
           if (offline.isNotEmpty) ...[
             const SizedBox(height: 18),
             _section(theme, t, '上次连过 ${offline.length}'),
-            for (final p in offline) _peer(t, theme, p, online: false),
+            for (final p in offline) _peer(context, t, theme, p, online: false),
+          ],
+          if (state.peers.isNotEmpty) ...[
+            const SizedBox(height: 22),
+            Text(
+              '给设备起的名字只存这台机器上，不会告诉对方，也不影响同步。',
+              style: theme.textTheme.bodySmall,
+            ),
           ],
         ],
       ),
     );
+  }
+
+  /// 改名对话框：别名只在本机生效，所以提示语必须把这点说清楚
+  Future<void> _rename(BuildContext context, Peer p) async {
+    final ctrl = TextEditingController(text: p.displayName);
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('重命名设备'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: ctrl,
+              autofocus: true,
+              maxLength: 32,
+              decoration: const InputDecoration(hintText: '例如：客厅平板'),
+              onSubmitted: (v) => Navigator.of(ctx).pop(v),
+            ),
+            Text(
+              '只改这台机器上看到的名字。对方仍叫'
+              '${p.name.isEmpty ? '原名' : '「${p.name}」'}，消息里显示的来源也会用这个新名字。',
+              style: Theme.of(ctx).textTheme.bodySmall,
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('取消')),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (name == null) return;
+    try {
+      await state.aliasPeer(p.deviceId, name);
+    } catch (e) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('改名失败：$e')));
+    }
+  }
+
+  Future<void> _clearAlias(BuildContext context, Peer p) async {
+    try {
+      await state.aliasPeer(p.deviceId, '');
+    } catch (e) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('清除失败：$e')));
+    }
   }
 
   Widget _section(ThemeData theme, CozyTokens t, String text) => Padding(
@@ -135,7 +197,19 @@ class DevicesScreen extends StatelessWidget {
     );
   }
 
-  Widget _peer(CozyTokens t, ThemeData theme, Peer p, {required bool online}) {
+  Widget _peer(
+    BuildContext context,
+    CozyTokens t,
+    ThemeData theme,
+    Peer p, {
+    required bool online,
+  }) {
+    // 起过名就把对端自称降级成副标题：一眼看到的是"客厅平板"，而不是一串型号
+    final sub = [
+      if (p.alias.isNotEmpty && p.name.isNotEmpty) p.name,
+      online ? (p.addr.isEmpty ? '地址未知' : p.addr) : '上次连过，当前不可达',
+    ].join(' · ');
+
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: _card(
@@ -162,14 +236,16 @@ class DevicesScreen extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    state.labelForDevice(p.deviceId),
+                    p.displayName,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    online ? (p.addr.isEmpty ? '地址未知' : p.addr) : '上次连过，当前不可达',
+                    sub,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.labelSmall,
                   ),
                 ],
@@ -188,6 +264,26 @@ class DevicesScreen extends StatelessWidget {
                   fontWeight: FontWeight.w600,
                 ),
               ),
+            ),
+            PopupMenuButton<String>(
+              tooltip: '更多',
+              padding: EdgeInsets.zero,
+              icon: Icon(Icons.more_horiz_rounded, size: 18, color: t.ink3),
+              onSelected: (v) {
+                if (v == 'rename') _rename(context, p);
+                if (v == 'clear') _clearAlias(context, p);
+                if (v == 'copy') {
+                  Clipboard.setData(ClipboardData(text: p.deviceId));
+                  ScaffoldMessenger.of(context)
+                      .showSnackBar(const SnackBar(content: Text('已复制设备号')));
+                }
+              },
+              itemBuilder: (_) => [
+                const PopupMenuItem(value: 'rename', child: Text('重命名（仅本机）')),
+                if (p.alias.isNotEmpty)
+                  const PopupMenuItem(value: 'clear', child: Text('清除别名')),
+                const PopupMenuItem(value: 'copy', child: Text('复制设备号')),
+              ],
             ),
           ],
         ),

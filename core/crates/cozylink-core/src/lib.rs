@@ -6,7 +6,8 @@
 //!   - [`crypto`] 设备身份、事件加解密
 //!   - [`event`]  事件构造、规范化编码
 //!   - [`store`]  SQLite 持久化与段排序
-//!   - [`logging`] 日志装配（安卓进 logcat，桌面进 stderr）
+//!   - [`logging`] 日志装配（安卓进 logcat，桌面进 stderr，另留内存环形缓冲）
+//!   - [`netinfo`] 本机地址探测（诊断页）
 //!   - [`proto`]  protobuf 生成代码
 
 pub mod app;
@@ -18,6 +19,7 @@ pub mod framing;
 pub mod live;
 pub mod logging;
 pub mod media;
+pub mod netinfo;
 pub mod proto;
 pub mod space;
 pub mod store;

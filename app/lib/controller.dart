@@ -33,6 +33,7 @@ class Peer {
     required this.name,
     required this.addr,
     required this.spaces,
+    this.alias = '',
     this.online = true,
   });
 
@@ -41,17 +42,31 @@ class Peer {
   final String addr;
   final List<String> spaces;
 
+  /// 我在本机给这台设备起的名字。空表示没起过，界面用 [name]（对端广播的名字）。
+  /// 只是本地标签：不产生事件、不同步给对端。
+  final String alias;
+
   /// 此刻是否可达。来自"上次连过的地址"的记录为 false，但 [addr] 仍可用于回源
   final bool online;
 
+  /// 界面上该显示什么。别名 > 广播名
+  String get displayName => alias.isNotEmpty ? alias : name;
+
   bool shares(String spaceId) => spaces.contains(spaceId);
 
-  Peer copyWith({bool? online, String? name, String? addr, List<String>? spaces}) =>
+  Peer copyWith({
+    bool? online,
+    String? name,
+    String? addr,
+    List<String>? spaces,
+    String? alias,
+  }) =>
       Peer(
         deviceId: deviceId,
         name: name ?? this.name,
         addr: addr ?? this.addr,
         spaces: spaces ?? this.spaces,
+        alias: alias ?? this.alias,
         online: online ?? this.online,
       );
 
@@ -60,8 +75,93 @@ class Peer {
         name: j['name'] as String? ?? '未知设备',
         addr: j['addr'] as String? ?? '',
         spaces: (j['spaces'] as List?)?.cast<String>() ?? const [],
+        alias: j['alias'] as String? ?? '',
         // 没有这个字段的老记录按在线处理（mDNS 事件就是"此刻在线"）
         online: j['online'] as bool? ?? true,
+      );
+}
+
+/// 诊断页要的那一屏数字，全部来自 `diag.get`，不做本地推算
+class Diagnostics {
+  Diagnostics({
+    required this.deviceId,
+    required this.homeId,
+    required this.name,
+    required this.platform,
+    required this.db,
+    required this.addrs,
+    required this.addrText,
+    required this.started,
+    required this.port,
+    required this.spaces,
+    required this.peers,
+    required this.known,
+    required this.sessions,
+  });
+
+  final String deviceId;
+  final String homeId;
+  final String name;
+  final String platform;
+  final String db;
+  final List<String> addrs;
+  final String addrText;
+  final bool started;
+  final int port;
+  final int spaces;
+  final int peers;
+  final int known;
+  final int sessions;
+
+  String get shortDevice => _head(deviceId);
+  String get shortHome => _head(homeId);
+
+  static String _head(String hex) =>
+      hex.length >= 8 ? hex.substring(0, 8).toUpperCase() : hex.toUpperCase();
+
+  factory Diagnostics.fromJson(Map<String, dynamic> j) => Diagnostics(
+        deviceId: j['device_id'] as String? ?? '',
+        homeId: j['home_id'] as String? ?? '',
+        name: j['name'] as String? ?? '',
+        platform: j['platform'] as String? ?? '',
+        db: j['db'] as String? ?? '',
+        addrs: (j['addrs'] as List?)?.cast<String>() ?? const [],
+        addrText: j['addr_text'] as String? ?? '未知',
+        started: j['started'] == true,
+        port: (j['port'] as num?)?.toInt() ?? 0,
+        spaces: (j['spaces'] as num?)?.toInt() ?? 0,
+        peers: (j['peers'] as num?)?.toInt() ?? 0,
+        known: (j['known'] as num?)?.toInt() ?? 0,
+        sessions: (j['sessions'] as num?)?.toInt() ?? 0,
+      );
+}
+
+/// 内存环形缓冲里的一行日志（`diag.log`）
+class LogLine {
+  LogLine({
+    required this.seq,
+    required this.ms,
+    required this.tag,
+    required this.target,
+    required this.msg,
+  });
+
+  final int seq;
+  final int ms;
+  final String tag;
+  final String target;
+  final String msg;
+
+  /// `12.345s I cozylink_core::sync: ...`
+  String get text =>
+      '${(ms / 1000).toStringAsFixed(3)}s $tag $target: $msg';
+
+  factory LogLine.fromJson(Map<String, dynamic> j) => LogLine(
+        seq: (j['seq'] as num?)?.toInt() ?? 0,
+        ms: (j['ms'] as num?)?.toInt() ?? 0,
+        tag: j['tag'] as String? ?? 'I',
+        target: j['target'] as String? ?? '',
+        msg: j['msg'] as String? ?? '',
       );
 }
 
@@ -229,9 +329,9 @@ class AppState extends ChangeNotifier {
   /// 当名字用会读成"以下为「上次连接 73e3」独立记录"，所以这里当没有名字。
   String labelForDevice(String hex) {
     for (final p in peers) {
-      if (p.deviceId == hex && p.name.isNotEmpty && !p.name.startsWith('上次连接')) {
-        return p.name;
-      }
+      if (p.deviceId != hex) continue;
+      if (p.alias.isNotEmpty) return p.alias;
+      if (p.name.isNotEmpty && !p.name.startsWith('上次连接')) return p.name;
     }
     if (hex == deviceId) return deviceName.isEmpty ? '我' : deviceName;
     return hex.length <= 6 ? hex : '${hex.substring(0, 6)}…';
@@ -311,6 +411,60 @@ class AppState extends ChangeNotifier {
     port = 0;
     await KeepAlive.multicast(false);
     notifyListeners();
+  }
+
+  /// 改本机名字。
+  ///
+  /// 广播名是 `engine.start` 时读进 mDNS 的，所以正在广播时要重新起一次才能生效；
+  /// 名字本身已经落库，重启 App 也不会丢。
+  Future<void> renameSelf(String name) async {
+    final engine = _engine;
+    if (engine == null) throw EngineError('not_ready', '引擎未就绪');
+    final r = await engine.call('device.rename', {'name': name}) as Map<String, dynamic>;
+    deviceName = r['name'] as String? ?? name;
+    notifyListeners();
+    if (r['restart_required'] == true) {
+      await stopEngine();
+      await startEngine();
+      await _reloadPeers();
+    }
+  }
+
+  /// 给对端起个本机看得懂的名字；传空串等于清除。
+  ///
+  /// 只影响本机显示——改名不会通知对端，也不会产生事件（需求 FR-11.1）。
+  Future<void> aliasPeer(String deviceId, String name) async {
+    final engine = _engine;
+    if (engine == null) throw EngineError('not_ready', '引擎未就绪');
+    final r = await engine.call('peer.alias', {
+      'device_id': deviceId,
+      'name': name.trim(),
+    }) as Map<String, dynamic>;
+    final alias = r['alias'] as String? ?? '';
+    peers = peers
+        .map((p) => p.deviceId == deviceId ? p.copyWith(alias: alias) : p)
+        .toList();
+    notifyListeners();
+  }
+
+  /// 诊断页的一屏数字
+  Future<Diagnostics> diagnostics() async {
+    final engine = _engine;
+    if (engine == null) throw EngineError('not_ready', '引擎未就绪');
+    final r = await engine.call('diag.get') as Map<String, dynamic>;
+    return Diagnostics.fromJson(r);
+  }
+
+  /// 应用内日志（内存环形缓冲，最多 300 条）。`since` 传上一批的最后一个 seq 做增量。
+  Future<List<LogLine>> logs({int since = 0}) async {
+    final engine = _engine;
+    if (engine == null) return const [];
+    final r = await engine.call('diag.log', {'since': since}) as Map<String, dynamic>;
+    final lines = (r['lines'] as List?) ?? const [];
+    return lines
+        .cast<Map<String, dynamic>>()
+        .map(LogLine.fromJson)
+        .toList();
   }
 
   Future<void> _reloadSpaces() async {

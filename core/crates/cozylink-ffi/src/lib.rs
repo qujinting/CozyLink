@@ -524,6 +524,91 @@ mod tests {
         b.close();
     }
 
+    /// 诊断页与设备页的数据源：diag.get / diag.log / device.rename / peer.alias
+    #[test]
+    fn diagnostics_and_alias_roundtrip() {
+        let db = tmp_db("diag");
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let e = Engine::open_with_sink_for_test(
+            &serde_json::json!({ "db": db, "device_name": "宿主机名" }),
+            tx,
+        )
+        .unwrap();
+
+        let diag = call(&e, &mut rx, serde_json::json!({"method":"diag.get","params":{}}));
+        assert_eq!(diag["ok"], true, "{diag}");
+        let r = &diag["result"];
+        assert_eq!(r["device_id"].as_str().unwrap().len(), 16);
+        assert_eq!(r["name"], "宿主机名");
+        assert_eq!(r["started"], false);
+        assert_eq!(r["port"], 0);
+        assert!(r["db"].as_str().is_some_and(|p| p.ends_with(".db")), "{diag}");
+        assert!(r["addrs"].is_array(), "地址列表即使是空的也要是数组：{diag}");
+        assert!(!r["addr_text"].as_str().unwrap_or_default().is_empty());
+
+        let log = call(&e, &mut rx, serde_json::json!({"method":"diag.log","params":{}}));
+        assert_eq!(log["ok"], true, "{log}");
+        assert!(log["result"]["lines"].is_array());
+
+        // 改名：写库、立刻改掉 identity 里的名字
+        let renamed = call(
+            &e,
+            &mut rx,
+            serde_json::json!({"method":"device.rename","params":{"name":" 书房电脑 "}}),
+        );
+        assert_eq!(renamed["ok"], true, "{renamed}");
+        assert_eq!(renamed["result"]["name"], "书房电脑", "首尾空格要去掉");
+        assert_eq!(renamed["result"]["restart_required"], false, "没在广播就不用重启");
+
+        let me = call(&e, &mut rx, serde_json::json!({"method":"identity.get","params":{}}));
+        assert_eq!(me["result"]["name"], "书房电脑");
+
+        // 空名要明确拒绝，不能把广播名改没了
+        let bad = call(
+            &e,
+            &mut rx,
+            serde_json::json!({"method":"device.rename","params":{"name":"   "}}),
+        );
+        assert_eq!(bad["error"]["code"], "bad_request");
+
+        // 对端别名：写、读回、清除
+        let id = "aabbccddeeff0011";
+        let set = call(
+            &e,
+            &mut rx,
+            serde_json::json!({"method":"peer.alias","params":{"device_id":id,"name":"客厅平板"}}),
+        );
+        assert_eq!(set["ok"], true, "{set}");
+        assert_eq!(set["result"]["alias"], "客厅平板");
+
+        let cleared = call(
+            &e,
+            &mut rx,
+            serde_json::json!({"method":"peer.alias","params":{"device_id":id,"name":""}}),
+        );
+        assert!(cleared["result"]["alias"].is_null(), "{cleared}");
+
+        // 非 8 字节的 id 要拒绝
+        let bad = call(
+            &e,
+            &mut rx,
+            serde_json::json!({"method":"peer.alias","params":{"device_id":"zz","name":"x"}}),
+        );
+        assert_eq!(bad["error"]["code"], "bad_request");
+        e.close();
+
+        // 重开：改名要活过重启（宿主仍然传主机名，库里存的优先）
+        let (tx2, mut rx2) = tokio::sync::mpsc::unbounded_channel();
+        let again = Engine::open_with_sink_for_test(
+            &serde_json::json!({ "db": db, "device_name": "宿主机名" }),
+            tx2,
+        )
+        .unwrap();
+        let me = call(&again, &mut rx2, serde_json::json!({"method":"identity.get","params":{}}));
+        assert_eq!(me["result"]["name"], "书房电脑", "改名必须持久化");
+        again.close();
+    }
+
     // ---------- 真实 C ABI 冒烟：模拟 Dart 那边的调用方式 ----------
     static COLLECTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
     static WAKE: Mutex<Option<std_mpsc::Sender<String>>> = Mutex::new(None);
