@@ -55,6 +55,12 @@ Flutter 3.50 UI（dart:ffi，无 codegen）｜ Rust 1.100 核心（cdylib + 手�
 - 日志：`cozylink_core::logging` 统一装配（安卓进 logcat，tag `CozyLink`；桌面进 stderr）。
   引擎/同步/传输/发现关键路径都有埋点，`czl_open` 装 panic hook；级别可被 config 的 `log` 字段或
   `CZL_LOG` 环境变量（CLI）覆盖
+- 图片缩略图（FR-4.5）：`media::make_thumb` 最长边 512 / ≤64KB / JPEG q75（需求原写 WebP，
+  改 JPEG 是因为有损 WebP 要 libwebp 这个 C 依赖）；发送时生成并登记为 `role=thumb` 的独立 blob，
+  事件带 `thumb_hash`；接收端 `_autoThumbs` 自动拉（`blob.fetch{role:"thumb"}`），原图仍要用户点。
+  图片消息 `kind=image`（`BlobKind` 按 mime 归类），UI 直接显示缩略图
+- 对端地址持久化：同步成功或 mDNS 发现时把 `device_id → addr` 写进 `setting` 的 `peer_addr:*`，
+  重启后 `peer_list` 带回（标记 `known`/`online:false`），附件与缩略图仍能回源
 - `app/lib/native.dart` dart:ffi 绑定：请求返回 Future、事件走 Stream；`tool/ffi_smoke.dart` 无窗口跑通全链路
 - Android 侧：`MainActivity`（MulticastLock / 应用目录 / 保活开关）+ `KeepAliveService`（前台服务 + partial WakeLock）
 - 首页「手填地址同步」：mDNS 不通时直接连 `IP:端口`（`peer.sync`），已用它跑通 **安卓 ↔ Windows 真实跨平台同步**
@@ -69,10 +75,11 @@ Flutter 3.50 UI（dart:ffi，无 codegen）｜ Rust 1.100 核心（cdylib + 手�
 - 主动长连接（`peer.sync` 是一次性的；实时推送只发生在对端连入时）
 - 实时阶段传附件（现在实时阶段只跑事件帧，附件要另起会话）
 - 真机 mDNS 联调（模拟器在 NAT 后测不了；已用「手填地址」跑通跨平台同步作为替代验证）
+- blurhash 占位（FR-4.5 写了"离线显示模糊占位"，现在离线是文件卡片 + 文件名）
 - 二维码、托盘、安装包
 - 安卓 APK 未随本轮 Rust 改动重编（`.so` 是构建产物，不跟着提交）
 
-**测试**：50 passing（Rust），`cargo build` 与 `flutter analyze` 均零 warning；
+**测试**：58 passing（Rust），`cargo build` 与 `flutter analyze` 均零 warning；
 `dart run tool/ffi_smoke.dart` 含一段两台引擎直连的附件链路冒烟（清单 → 进度事件 → 清空）。
 
 ## 5. 怎么跑
@@ -155,6 +162,12 @@ adb install -r app/build/app/outputs/flutter-apk/app-debug.apk
     会被当成异常，要临时放开并只认 `$LASTEXITCODE`。
 25. **断点续传必须中途落位图**。只在成功时写 `transfer` 表等于没有续传：断线那条路径根本走不到落库。
     现在每 16 块落一次 `active`，出错落 `paused`，成功才 `clear_transfer`。
+26. **对端地址必须落库**。只放在内存里的话，App 一重启 `addrFor(origin)` 就返回 null，"点下载"直接
+    报"源设备不在线"——用户看到的是附件永远下不了。现在写 `setting` 的 `peer_addr:<hex>`，
+    启动时 `load_known` 恢复；`peer.down` 只标离线不删记录。
+27. **图片消息的 `kind` 由发送端的 `BlobKind` 决定**，不是接收端猜 mime。发送时 `send_media` 按 mime
+    填 `BlobImage/BlobVideo/BlobAudio/BlobFile`，接收端 `apply_event` 原样映射；漏填就会在对面显示成
+    普通文件（缩略图有、但不按图片渲染）。
 
 ## 7. 协议速查（改协议前必看）
 
@@ -204,6 +217,7 @@ adb install -r app/build/app/outputs/flutter-apk/app-debug.apk
 - 2026-12-02 附件传输跑通：单源 256KiB 分块 + 位图续传 + 校验，demo 8MiB 92MiB/s，29 tests
 - 2026-12-02 建仓推送 `main`：README / LICENSE(Apache-2.0) / .gitignore / .gitattributes；`target/`、`*.db`、`.workbuddy/` 已忽略
 - 2026-12-03 传输可见：`transfer.list` 待下载清单 + `transfer.progress` 进度事件 + 卡片进度条；长任务后台化；断点续传真的落位图，50 tests
+- 2026-12-06 图片缩略图（512px/≤64KB/JPEG，自动拉取）+ 对端地址持久化；CLI send-file 改走 Service；58 tests
 
 ## 10. 维护规则
 

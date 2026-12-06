@@ -163,6 +163,9 @@ struct State {
     started: bool,
     port: u16,
     peers: BTreeMap<[u8; 8], Peer>,
+    /// 上次连成功的地址（device_id → addr）。mDNS 不可用或被隔离时，
+    /// 这是唯一能找回附件的线索，重启后也要还在。
+    known: BTreeMap<[u8; 8], String>,
     disc_task: Option<tokio::task::JoinHandle<()>>,
     accept_task: Option<tokio::task::JoinHandle<()>>,
     /// 发现事件统一从这里回到驱动循环，避免跨 await 持锁
@@ -195,6 +198,8 @@ fn driver(
         let (disc_tx, mut disc_rx) = mpsc::channel::<DiscoveryEvent>(64);
         let (msg_tx, mut msg_rx) = mpsc::unbounded_channel::<Value>();
 
+        let known = load_known(&svc.store());
+
         let mut state = State {
             svc,
             db_path,
@@ -202,6 +207,7 @@ fn driver(
             started: false,
             port: 0,
             peers: BTreeMap::new(),
+            known,
             disc_task: None,
             accept_task: None,
             disc_tx,
@@ -264,8 +270,26 @@ fn driver(
     }));
 }
 
-fn apply_discovery(state: &mut State, ev: DiscoveryEvent) -> Option<Value> {
-    match ev {
+/// 从 setting 里恢复"上次连过的对端地址"
+fn load_known(store: &Store) -> BTreeMap<[u8; 8], String> {
+    let mut out = BTreeMap::new();
+    let Ok(rows) = store.settings_with_prefix("peer_addr:") else {
+        return out;
+    };
+    for (key, addr) in rows {
+        let Some(hexid) = key.strip_prefix("peer_addr:") else {
+            continue;
+        };
+        if let Ok(bytes) = hex::decode(hexid) {
+            if let Ok(id) = <[u8; 8]>::try_from(bytes.as_slice()) {
+                out.insert(id, addr);
+            }
+        }
+    }
+    out
+}
+
+fn apply_discovery(state: &mut State, ev: DiscoveryEvent) -> Option<Value> {    match ev {
         DiscoveryEvent::PeerUp(p) => {
             log::info!(
                 "发现设备 {}（{} / {}）@ {}:{}",
@@ -275,6 +299,8 @@ fn apply_discovery(state: &mut State, ev: DiscoveryEvent) -> Option<Value> {
                 p.addr_str(),
                 p.port
             );
+            // 广播里的地址比"上次连过的"更可信，顺手更新
+            state.remember_peer(&p.device_id, &p.addr_str());
             state.peers.insert(p.device_id, p.clone());
             Some(json!({
                 "v": 1, "type": "event", "kind": "peer.up",
@@ -284,9 +310,14 @@ fn apply_discovery(state: &mut State, ev: DiscoveryEvent) -> Option<Value> {
         DiscoveryEvent::PeerDown(id) => {
             log::info!("设备 {} 下线", hex::encode(&id[..4]));
             state.peers.remove(&id);
+            // 地址留着：UI 需要知道"这台设备存在但不在线"，附件才谈得上"等它上线"
             Some(json!({
                 "v": 1, "type": "event", "kind": "peer.down",
-                "data": { "device_id": hex::encode(id) },
+                "data": {
+                    "device_id": hex::encode(id),
+                    "known": state.known.contains_key(&id),
+                    "addr": state.known.get(&id).cloned(),
+                },
             }))
         }
         DiscoveryEvent::Ignored => None,
@@ -301,6 +332,7 @@ fn peer_json(p: &Peer) -> Value {
         "addr": p.addr_str(),
         "port": p.port,
         "spaces": p.spaces.iter().map(hex::encode).collect::<Vec<_>>(),
+        "online": true,
     })
 }
 
@@ -336,6 +368,20 @@ impl State {
                 .collect(),
         }
     }
+
+    /// 记下"这台设备在这个地址上"，落库以便重启后还能回源拿附件。
+    fn remember_peer(&mut self, id: &[u8; 8], addr: &str) {
+        if self.known.get(id).is_some_and(|a| a == addr) {
+            return; // 没变就别写库
+        }
+        self.known.insert(*id, addr.to_string());
+        let key = format!("peer_addr:{}", hex::encode(id));
+        if let Err(e) = self.svc.store().put_setting(&key, addr) {
+            log::warn!("记对端地址失败：{e}");
+        } else {
+            log::info!("记住设备 {} @ {addr}", hex::encode(&id[..4]));
+        }
+    }
 }
 
 /// 请求是否已交给后台任务
@@ -360,7 +406,7 @@ fn spawn_if_long(state: &mut State, id: u64, raw: &str) -> Handled {
     }
     let p = req.get("params").cloned().unwrap_or(Value::Null);
     let parsed = parse_blob_fetch(&p);
-    let (addr, pin, hash) = match parsed {
+    let (addr, pin, hash, role) = match parsed {
         Ok(v) => v,
         Err(e) => return Handled::Reject(e),
     };
@@ -371,7 +417,7 @@ fn spawn_if_long(state: &mut State, id: u64, raw: &str) -> Handled {
     log::info!("拉取附件 {hash_head} ← {addr}");
     tokio::task::spawn_local(async move {
         let started = std::time::Instant::now();
-        let (ok, payload) = match blob_fetch_net(&env, &addr, pin, hash, &tx).await {
+        let (ok, payload) = match blob_fetch_net(&env, &addr, pin, hash, role, &tx).await {
             Ok(v) => {
                 log::info!(
                     "附件 {hash_head} 完成（{}ms）",
@@ -392,10 +438,17 @@ fn spawn_if_long(state: &mut State, id: u64, raw: &str) -> Handled {
     Handled::Deferred
 }
 
-fn parse_blob_fetch(p: &Value) -> std::result::Result<(String, PeerPin, Vec<u8>), ApiError> {
+fn parse_blob_fetch(
+    p: &Value,
+) -> std::result::Result<(String, PeerPin, Vec<u8>, i32), ApiError> {
     let addr = str_param(p, "addr")?.to_string();
     let hash = hex::decode(str_param(p, "hash")?.trim())
         .map_err(|_| ApiError::new("bad_request", "hash 应为 hex"))?;
+    // role 只影响落库归类，不影响传输
+    let role = match p.get("role").and_then(Value::as_str) {
+        Some("thumb") => cozylink_core::proto::v1::BlobRole::RoleThumb as i32,
+        _ => cozylink_core::proto::v1::BlobRole::RoleOriginal as i32,
+    };
     let pin = match p.get("device_id").and_then(Value::as_str) {
         Some(h) => {
             let bytes =
@@ -408,7 +461,7 @@ fn parse_blob_fetch(p: &Value) -> std::result::Result<(String, PeerPin, Vec<u8>)
         // 手填地址时本来不知道指纹；内容靠 BLAKE3 校验，来源靠 space_key 才能解开
         None => PeerPin::InsecureAny,
     };
-    Ok((addr, pin, hash))
+    Ok((addr, pin, hash, role))
 }
 
 /// 连到持有实体的对端，按哈希拉一个附件到本地 `blobs/`，边传边报进度。
@@ -417,6 +470,7 @@ async fn blob_fetch_net(
     addr: &str,
     pin: PeerPin,
     hash: Vec<u8>,
+    role: i32,
     tx: &mpsc::UnboundedSender<Value>,
 ) -> std::result::Result<Value, ApiError> {
     let tls =
@@ -454,7 +508,7 @@ async fn blob_fetch_net(
 
     let req = cozylink_core::proto::v1::BlobFetch {
         blob_hash: hash,
-        role: cozylink_core::proto::v1::BlobRole::RoleOriginal as i32,
+        role,
         space_id: Vec::new(),
     };
 
@@ -833,13 +887,34 @@ async fn call(state: &mut State, method: &str, p: &Value) -> ApiResult {
                             "mime": m.mime,
                             "origin": m.origin_device.as_ref().map(hex::encode),
                             "local_path": have,
+                            // 图片才有：缩略图随消息自动拉，原图点了才拉
+                            "thumb_hash": m.thumb_hash.as_ref().map(hex::encode),
+                            "thumb_path": m.thumb_path,
                         })
                     })
                     .collect(),
             ))
         }
 
-        "peer.list" => Ok(Value::Array(state.peers.values().map(peer_json).collect())),
+        // 列表 = 此刻 mDNS 看到的 + 上次连过的（后者标 known，地址仍可用）
+        "peer.list" => {
+            let mut out: Vec<Value> = state.peers.values().map(peer_json).collect();
+            for (id, addr) in &state.known {
+                if !state.peers.contains_key(id) {
+                    out.push(json!({
+                        "device_id": hex::encode(id),
+                        "name": format!("上次连接 {}", hex::encode(&id[..2])),
+                        "platform": "",
+                        "addr": addr,
+                        "port": 0,
+                        "spaces": [],
+                        "known": true,
+                        "online": false,
+                    }));
+                }
+            }
+            Ok(Value::Array(out))
+        }
 
         // 直连某个地址同步一次：手填 IP 的入口，也是 mDNS 失效时的兜底
         "peer.sync" => {
@@ -1103,6 +1178,13 @@ async fn sync_peer(
     let out = sync::drive(&mut stream, &mut ctx)
         .await
         .map_err(|e| ApiError::new("sync", format!("{e}")))?;
+
+    // 记住地址：下次 mDNS 被隔离、或 App 重启后，附件还能回源
+    if let Some(id) = &out.peer_id {
+        if let Ok(a) = <[u8; 8]>::try_from(id.as_slice()) {
+            state.remember_peer(&a, addr);
+        }
+    }
 
     let _ = state.msg_tx.send(json!({
         "v":1,"type":"event","kind":"sync.done",

@@ -29,6 +29,8 @@ pub struct TimelineRow {
     pub sender_device: String,
     /// 附件消息才有：内容哈希（本地是否持有要另查 `blob_source`）
     pub blob_hash: Option<Vec<u8>>,
+    /// 图片缩略图哈希（随消息自动拉取的那份）
+    pub thumb_hash: Option<Vec<u8>>,
     pub blob_size: Option<i64>,
     pub file_name: String,
     pub mime: String,
@@ -288,7 +290,7 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT m.event_id, m.segment_id, s.start_ts, m.ts_ms, m.kind,
                     coalesce(m.body, ''), lower(hex(m.sender_device)),
-                    m.blob_hash, m.blob_size, coalesce(m.file_name, ''),
+                    m.blob_hash, m.thumb_hash, m.blob_size, coalesce(m.file_name, ''),
                     coalesce(m.mime, ''), m.origin_device
              FROM message m
              JOIN segment s ON s.id = m.segment_id
@@ -308,10 +310,11 @@ impl Store {
                     sender_device: r.get(6)?,
                     // 附件消息才有下面几列；文本消息是 NULL
                     blob_hash: r.get(7)?,
-                    blob_size: r.get(8)?,
-                    file_name: r.get(9)?,
-                    mime: r.get(10)?,
-                    origin_device: r.get(11)?,
+                    thumb_hash: r.get(8)?,
+                    blob_size: r.get(9)?,
+                    file_name: r.get(10)?,
+                    mime: r.get(11)?,
+                    origin_device: r.get(12)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -652,6 +655,25 @@ impl Store {
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![key, value],
         )?;
+        Ok(())
+    }
+
+    /// 按前缀列设置项。用于"上次连过的对端地址"这类平铺的键值。
+    pub fn settings_with_prefix(&self, prefix: &str) -> Result<Vec<(String, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT key, value FROM setting WHERE key LIKE ?1 || '%'")?;
+        let rows = stmt
+            .query_map(params![prefix], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn delete_setting(&self, key: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM setting WHERE key = ?1", params![key])?;
         Ok(())
     }
 }

@@ -17,6 +17,7 @@ pub mod event;
 pub mod framing;
 pub mod live;
 pub mod logging;
+pub mod media;
 pub mod proto;
 pub mod space;
 pub mod store;

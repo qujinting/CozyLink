@@ -363,19 +363,24 @@ async fn send_file(db: &Path, code: &str, path: &Path) -> Result<()> {
     if !path.exists() {
         bail!("文件不存在：{}", path.display());
     }
-    let mut store = Store::open(db)?;
-    let ident = load_identity(&mut store)?;
-    let home = load_home(&mut store)?;
-    let space = space::derive(code)?;
-    store.ensure_space(&space, "调试空间")?;
+
+    // 走和 App 同一条用例路径：否则 CLI 发出去的图片没有缩略图，
+    // 两种入口的差异会一路漂到接收端（这正是 app 层存在的原因）
+    let mut svc = cozylink_core::app::Service::open(db)?;
+    let d = space::derive(code)?;
+    if svc.space(&d.space_id).is_none() {
+        svc.add_space(code, "调试空间")?;
+    }
 
     let size = std::fs::metadata(path)?.len();
-    let hash = cozylink_core::transfer::hash_file(path).await?;
-    say_media(&mut store, &space, &ident, home, path, &hash)?;
+    let m = svc.send_media(&d.space_id, path, None, None).await?;
 
     println!("已发送 {}", path.display());
-    println!("大小 {:.1} MiB", size as f64 / 1024.0 / 1024.0);
-    println!("hash {}", hex::encode(&hash));
+    println!("大小 {:.1} MiB · 类型 {}", size as f64 / 1024.0 / 1024.0, m.kind);
+    println!("hash {}", m.blob_hash.as_ref().map(hex::encode).unwrap_or_default());
+    if let Some(t) = &m.thumb_hash {
+        println!("缩略图 {}", hex::encode(&t[..4.min(t.len())]));
+    }
     println!("（实体只留在本机，对端按需回源拉取）");
     Ok(())
 }
@@ -447,6 +452,9 @@ async fn fetch_blob_cmd(
 }
 
 /// 写一条附件消息（事件里只带引用，实体留在本机）
+///
+/// **只给 `demo` 用**（协议自测，要能精确控制两端时序）。正常发文件走
+/// `Service::send_media`：那边还会按 mime 归类、生成缩略图，别在这里加功能。
 fn say_media(
     store: &mut Store,
     space: &DerivedSpace,

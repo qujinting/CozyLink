@@ -287,6 +287,112 @@ mod tests {
         b.close();
     }
 
+    /// 图片消息：发送端生成缩略图，接收端只自动拉缩略图、原图仍按需
+    #[test]
+    fn image_message_has_thumb() {
+        let (txa, mut rxa) = tokio::sync::mpsc::unbounded_channel();
+        let (txb, mut rxb) = tokio::sync::mpsc::unbounded_channel();
+        let a = Engine::open_with_sink_for_test(&serde_json::json!({ "db": tmp_db("img-a") }), txa)
+            .unwrap();
+        let b = Engine::open_with_sink_for_test(&serde_json::json!({ "db": tmp_db("img-b") }), txb)
+            .unwrap();
+
+        let sid = call(
+            &a,
+            &mut rxa,
+            serde_json::json!({"method":"space.add","params":{"code":"K7M9-XD4B","name":"图"}}),
+        )["result"]["space_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // 造一张 1600×1200 的渐变图：够大，缩略图必然要缩
+        let dir = std::env::temp_dir().join(format!("czl-img-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("photo.png");
+        let mut buf = image::RgbImage::new(1600, 1200);
+        for (x, y, px) in buf.enumerate_pixels_mut() {
+            *px = image::Rgb([(x % 256) as u8, (y % 256) as u8, 128]);
+        }
+        image::DynamicImage::ImageRgb8(buf).save(&png).unwrap();
+        let original_size = std::fs::metadata(&png).unwrap().len();
+
+        let sent = call(
+            &a,
+            &mut rxa,
+            serde_json::json!({"method":"message.sendMedia","params":{
+                "space":sid, "path":png.display().to_string()
+            }}),
+        );
+        assert_eq!(sent["ok"], true, "{sent}");
+        assert_eq!(sent["result"]["kind"], "image", "图片要按 image 归类");
+        assert_eq!(sent["result"]["blob_size"], original_size as i64);
+
+        let port = call(
+            &a,
+            &mut rxa,
+            serde_json::json!({"method":"engine.start","params":{"port":0}}),
+        )["result"]["port"]
+            .as_u64()
+            .unwrap();
+
+        call(
+            &b,
+            &mut rxb,
+            serde_json::json!({"method":"space.add","params":{"code":"K7M9-XD4B"}}),
+        );
+        call(
+            &b,
+            &mut rxb,
+            serde_json::json!({"method":"peer.sync","params":{"addr":format!("127.0.0.1:{port}")}}),
+        );
+
+        let list = call(
+            &b,
+            &mut rxb,
+            serde_json::json!({"method":"message.list","params":{"space":sid,"limit":10}}),
+        );
+        let m = &list["result"][0];
+        assert_eq!(m["kind"], "image", "{list}");
+        let thumb = m["thumb_hash"].as_str().unwrap_or_default().to_string();
+        assert!(!thumb.is_empty(), "图片消息必须带缩略图哈希：{list}");
+        assert!(m["thumb_path"].is_null(), "缩略图还没拉，不该有本地路径");
+        assert!(m["local_path"].is_null(), "原图绝不该自动下载");
+
+        // 只拉缩略图
+        let got = call(
+            &b,
+            &mut rxb,
+            serde_json::json!({"method":"blob.fetch","params":{
+                "addr":format!("127.0.0.1:{port}"), "hash":thumb, "role":"thumb"
+            }}),
+        );
+        assert_eq!(got["ok"], true, "{got}");
+        let bytes = got["result"]["bytes"].as_u64().unwrap();
+        assert!(bytes > 0 && bytes <= 64 * 1024, "缩略图体积应在 64KB 内：{bytes}");
+
+        // 缩略图到手后：thumb_path 有值，原图依旧没下
+        let list = call(
+            &b,
+            &mut rxb,
+            serde_json::json!({"method":"message.list","params":{"space":sid,"limit":10}}),
+        );
+        let m = &list["result"][0];
+        assert!(m["thumb_path"].as_str().is_some_and(|p| !p.is_empty()), "{list}");
+        assert!(m["local_path"].is_null(), "原图仍然要用户点了才下：{list}");
+
+        // 待下载清单里只算原图，不算缩略图
+        let pending = call(
+            &b,
+            &mut rxb,
+            serde_json::json!({"method":"transfer.list","params":{}}),
+        );
+        assert_eq!(pending["result"]["pending"], 1, "{pending}");
+
+        a.close();
+        b.close();
+    }
+
     // ---------- 真实 C ABI 冒烟：模拟 Dart 那边的调用方式 ----------
     static COLLECTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
     static WAKE: Mutex<Option<std_mpsc::Sender<String>>> = Mutex::new(None);

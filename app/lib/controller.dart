@@ -33,6 +33,7 @@ class Peer {
     required this.name,
     required this.addr,
     required this.spaces,
+    this.online = true,
   });
 
   final String deviceId;
@@ -40,13 +41,27 @@ class Peer {
   final String addr;
   final List<String> spaces;
 
+  /// 此刻是否可达。来自"上次连过的地址"的记录为 false，但 [addr] 仍可用于回源
+  final bool online;
+
   bool shares(String spaceId) => spaces.contains(spaceId);
+
+  Peer copyWith({bool? online, String? name, String? addr, List<String>? spaces}) =>
+      Peer(
+        deviceId: deviceId,
+        name: name ?? this.name,
+        addr: addr ?? this.addr,
+        spaces: spaces ?? this.spaces,
+        online: online ?? this.online,
+      );
 
   factory Peer.fromJson(Map<String, dynamic> j) => Peer(
         deviceId: j['device_id'] as String,
         name: j['name'] as String? ?? '未知设备',
         addr: j['addr'] as String? ?? '',
         spaces: (j['spaces'] as List?)?.cast<String>() ?? const [],
+        // 没有这个字段的老记录按在线处理（mDNS 事件就是"此刻在线"）
+        online: j['online'] as bool? ?? true,
       );
 }
 
@@ -63,6 +78,8 @@ class Message {
     this.mime = '',
     this.origin = '',
     this.localPath,
+    this.thumbHash,
+    this.thumbPath,
   });
 
   final String eventId;
@@ -81,7 +98,16 @@ class Message {
   /// 本机已持有实体时的路径
   final String? localPath;
 
+  /// 图片缩略图哈希（非图片为 null）。缩略图随消息自动拉取
+  final String? thumbHash;
+  /// 缩略图已在本机时的路径
+  final String? thumbPath;
+
   bool get isAttachment => blobHash != null && blobHash!.isNotEmpty;
+
+  /// 图片消息才显示预览
+  bool get isImage =>
+      kind == 'image' || (mime.startsWith('image/') && !mime.contains('svg'));
 
   /// 便于界面直接显示的大小
   String get sizeText {
@@ -106,6 +132,8 @@ class Message {
         mime: j['mime'] as String? ?? '',
         origin: j['origin'] as String? ?? '',
         localPath: j['local_path'] as String?,
+        thumbHash: j['thumb_hash'] as String?,
+        thumbPath: j['thumb_path'] as String?,
       );
 }
 
@@ -213,6 +241,7 @@ class AppState extends ChangeNotifier {
 
       await _reloadSpaces();
       await startEngine();
+      await _reloadPeers();
       await reloadTransfers();
     } on EngineError catch (e) {
       fatalError = e.toString();
@@ -280,7 +309,47 @@ class AppState extends ChangeNotifier {
     final list = r.cast<Map<String, dynamic>>();
     final parsed = list.map(Message.fromJson).toList();
     _messages[spaceId] = parsed;
+    unawaited(_autoThumbs(spaceId));
     return parsed;
+  }
+
+  /// 图片缩略图自动拉取（需求 FR-5.1：唯一的例外，原图仍按需）。
+  ///
+  /// 串行、失败记一笔不再重试——缩略图是"锦上添花"，为它反复重连不值当。
+  /// 源设备不在线的直接跳过，等它上线（`peer.up`）时会再来一轮。
+  Future<void> _autoThumbs(String spaceId) async {
+    final engine = _engine;
+    if (engine == null || _thumbRunning) return;
+    _thumbRunning = true;
+    try {
+      final list = List<Message>.of(_messages[spaceId] ?? const []);
+      var got = 0;
+      for (final m in list) {
+        final thumb = m.thumbHash;
+        if (thumb == null || thumb.isEmpty) continue;
+        if (!m.isImage || m.thumbPath != null) continue;
+        if (_thumbTried.contains(thumb)) continue;
+        final addr = addrFor(m.origin);
+        if (addr == null) continue; // 源不在线，不试
+        _thumbTried.add(thumb);
+        try {
+          await engine.call('blob.fetch', {
+            'addr': addr,
+            'hash': thumb,
+            'role': 'thumb',
+            if (m.origin.isNotEmpty) 'device_id': m.origin,
+          });
+          got++;
+        } on EngineError {
+          // 拉不到就是占位图，不打扰用户
+        }
+      }
+      if (got > 0) {
+        await messages(spaceId, force: true);
+      }
+    } finally {
+      _thumbRunning = false;
+    }
   }
 
   Future<Message> send(String spaceId, String text) async {
@@ -335,13 +404,29 @@ class AppState extends ChangeNotifier {
     return lastSync;
   }
 
+  /// 拉一次对端列表：mDNS 看到的 + 上次连过的（后者带着地址，标记离线）
+  Future<void> _reloadPeers() async {
+    final engine = _engine;
+    if (engine == null) return;
+    try {
+      final r = await engine.call('peer.list') as List;
+      peers = r.cast<Map<String, dynamic>>().map(Peer.fromJson).toList();
+      notifyListeners();
+    } on EngineError {
+      // 只是辅助信息
+    }
+  }
+
   void _onEvent(EngineEvent ev) {
     switch (ev.kind) {
       case 'peer.up':
         _upsertPeer(Peer.fromJson(ev.data));
       case 'peer.down':
+        // 只标离线、不删：地址还在，附件照样能"等它上线"
         peers = peers
-            .where((p) => p.deviceId != ev.data['device_id'])
+            .map((p) => p.deviceId == ev.data['device_id']
+                ? p.copyWith(online: false)
+                : p)
             .toList();
         notifyListeners();
         reloadTransfers();
@@ -354,11 +439,15 @@ class AppState extends ChangeNotifier {
         if (list.any((x) => x.eventId == m.eventId)) return; // 幂等
         list.add(m);
         notifyListeners();
+        if (m.isImage) unawaited(_autoThumbs(sid));
       case 'sync.done':
         lastSync = '同步完成：拉取 ${ev.data['pulled']}，推送 ${ev.data['pushed']}';
         notifyListeners();
         // 同步后可能带进来新的附件引用，清单要跟着变
         reloadTransfers();
+        for (final sid in _messages.keys.toList()) {
+          unawaited(_autoThumbs(sid));
+        }
       case 'transfer.progress':
         final hash = ev.data['hash'] as String?;
         if (hash == null) return;
@@ -383,8 +472,12 @@ class AppState extends ChangeNotifier {
       p,
     ];
     notifyListeners();
-    // 对端上线会改变"附件能不能下"，清单里的 online 要跟着刷新
+    // 对端上线会改变"附件能不能下"，清单里的 online 要跟着刷新；
+    // 也顺手补一轮缩略图——需求要求"源上线后自动补图"
     reloadTransfers();
+    for (final sid in _messages.keys.toList()) {
+      unawaited(_autoThumbs(sid));
+    }
   }
 
   /// 正在下载的 blob（hex → 进度），供卡片画进度条
@@ -392,6 +485,10 @@ class AppState extends ChangeNotifier {
 
   /// 待下载清单（引擎按库里的引用反推，每次同步后刷新）
   List<PendingBlob> pending = [];
+
+  /// 缩略图拉取失败的哈希：不反复试，省得每轮同步都重连一遍
+  final Set<String> _thumbTried = {};
+  bool _thumbRunning = false;
 
   int pendingCountFor(String spaceId) =>
       pending.where((p) => p.spaceId == spaceId).length;
@@ -561,7 +658,7 @@ class AppState extends ChangeNotifier {
       : '${(bytes / 1024 / 1024).toStringAsFixed(1)} MB';
 
   int peerCountFor(String spaceId) =>
-      peers.where((p) => p.shares(spaceId)).length;
+      peers.where((p) => p.online && p.shares(spaceId)).length;
 
   /// 切到后台时决定要不要保活：只有"引擎在跑 + 用户没关"才起前台服务
   Future<void> onBackground() async {

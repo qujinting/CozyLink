@@ -27,6 +27,7 @@ rcgen = { workspace = true }
 x509-parser = { workspace = true }
 mdns-sd = { workspace = true }
 log = { workspace = true }
+image = { workspace = true }
 
 [build-dependencies]
 prost-build = "0.13"

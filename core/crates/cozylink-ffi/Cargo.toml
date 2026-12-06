@@ -16,3 +16,7 @@ tokio = { workspace = true }
 hex = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }
+
+[dev-dependencies]
+# 只在测试里造一张真图片，用来验证缩略图链路
+image = { workspace = true }

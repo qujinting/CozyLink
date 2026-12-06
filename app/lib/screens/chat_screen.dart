@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../controller.dart';
@@ -306,40 +308,38 @@ class _Bubble extends StatelessWidget {
       status = mine ? '在你本机' : '仅存于源设备';
     }
 
+    // 图片先给缩略图：它是随消息自动拉的那一份，见没见到图不该由用户点
+    final thumb = message.thumbPath;
+    if (message.isImage && thumb != null && thumb.isNotEmpty) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(10),
+            child: Image.file(
+              File(thumb),
+              width: 220,
+              fit: BoxFit.cover,
+              // 缩略图可能被系统清理掉，别让整页崩
+              errorBuilder: (_, _, _) => _fileRow(theme, fg, status),
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '${message.fileName} · ${message.sizeText} · $status',
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: fg.withValues(alpha: 0.75),
+            ),
+          ),
+          if (!have) _downloadRow(context, fg, pending, resume),
+        ],
+      );
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              _iconFor(message.mime, message.fileName),
-              color: fg,
-              size: 30,
-            ),
-            const SizedBox(width: 10),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  message.fileName.isEmpty ? '未命名文件' : message.fileName,
-                  style: TextStyle(
-                    color: fg,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  '${message.sizeText} · $status',
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: fg.withValues(alpha: 0.75),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
+        _fileRow(theme, fg, status),
         // 要能看到"真的在动"，否则大文件传输期间界面和卡死没区别
         if (pending && progress.total > 0)
           Padding(
@@ -356,38 +356,85 @@ class _Bubble extends StatelessWidget {
               ),
             ),
           ),
-        if (!have && !mine)
-          Padding(
-            padding: const EdgeInsets.only(top: 4),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextButton(
-                  onPressed: pending
-                      ? null
-                      : () async {
-                          final msg = await state.fetchBlob(spaceId, message);
-                          if (!context.mounted) return;
-                          ScaffoldMessenger.of(context)
-                              .showSnackBar(SnackBar(content: Text(msg)));
-                        },
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    minimumSize: const Size(0, 32),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  child: Text(resume != null && resume.resumable ? '继续' : '下载'),
-                ),
-                if (pending)
-                  const SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-              ],
+        if (!have && !mine) _downloadRow(context, fg, pending, resume),
+      ],
+    );
+  }
+
+  /// 文件/图片共用的那一行：图标 + 文件名 + 状态
+  Widget _fileRow(ThemeData theme, Color fg, String status) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(
+          _iconFor(message.mime, message.fileName),
+          color: fg,
+          size: 30,
+        ),
+        const SizedBox(width: 10),
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              message.fileName.isEmpty ? '未命名文件' : message.fileName,
+              style: TextStyle(
+                color: fg,
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              '${message.sizeText} · $status',
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: fg.withValues(alpha: 0.75),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _downloadRow(
+    BuildContext context,
+    Color fg,
+    bool pending,
+    PendingBlob? resume,
+  ) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextButton(
+            onPressed: pending
+                ? null
+                : () async {
+                    final msg = await state.fetchBlob(spaceId, message);
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context)
+                        .showSnackBar(SnackBar(content: Text(msg)));
+                  },
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              minimumSize: const Size(0, 32),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: Text(
+              resume != null && resume.resumable
+                  ? '继续'
+                  : (message.isImage ? '下载原图' : '下载'),
             ),
           ),
-      ],
+          if (pending)
+            const SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+        ],
+      ),
     );
   }
 
