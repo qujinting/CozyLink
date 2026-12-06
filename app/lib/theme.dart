@@ -195,6 +195,45 @@ class CozyTokens extends ThemeExtension<CozyTokens> {
   }
 }
 
+/// 待办角标：给图标挂一个"还有几件事没做"的数字。
+///
+/// 为什么不用裸 `Badge`：Material 默认把标签压在子组件右上角、字号 12、底色红。
+/// 底部导航的图标本来就小，这么挂会把图标盖掉半个，而且红在我们这套语义里是
+/// "确定失败"，待办该用琥珀。这里统一：底琥珀、字用纸色（深浅两套都够对比）、
+/// 数字缩到 9 号、整体往上抬一点，超过 999 显示 `999+`。
+class PendingBadge extends StatelessWidget {
+  const PendingBadge({
+    super.key,
+    required this.count,
+    required this.child,
+    this.offset = const Offset(4, -5),
+  });
+
+  final int count;
+  final Widget child;
+  final Offset offset;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = CozyTokens.of(context);
+    return Badge.count(
+      isLabelVisible: count > 0,
+      count: count,
+      backgroundColor: t.amber,
+      textColor: t.paper,
+      textStyle: const TextStyle(
+        fontSize: 9,
+        fontWeight: FontWeight.w700,
+        height: 1.15,
+        letterSpacing: 0,
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 3.5, vertical: 1),
+      offset: offset,
+      child: child,
+    );
+  }
+}
+
 /// 无衬线：优先系统中文字体，避免 Android 上落到日文字形
 const List<String> _sansFallback = <String>[
   'PingFang SC',

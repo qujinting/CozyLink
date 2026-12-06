@@ -56,7 +56,8 @@ Flutter 3.50 UI（dart:ffi，无 codegen）｜ Rust 1.100 核心（cdylib + 手�
 - 传输可见：`transfer.progress`（200ms 限流）+ 卡片进度条 + 会话页「下载全部」按待下载计数打角标；
   中断的传输在清单里显示"可续传"，点「继续」接着传
 - 界面外壳（UI-C）：`screens/shell.dart` 按 900 断点分叉 —— 桌面三栏（导轨 64 自绘 + 空间列表 292 +
-  会话 + 右栏 300「概览/待收/设备」）/ 手机单栈（`NavigationBar` 58 + 四页签，会话页推路由、不显示导航）；
+  会话 + 右栏 300「概览/待收/设备」）/ 手机单栈（`NavigationBar` 62 + 四页签，图标 22 / 标签 10.5，
+  选中态由 `WidgetStateProperty.resolveWith` 给色，会话页推路由、不显示导航）；
   `screens/transfer_screen.dart`（待收清单 + 续传 + 全部下载）、`join_screen.dart`（输码整页，
   替换原对话框）、`space_list.dart`（两端共用的空间列表 + 码牌 + 复制）
 - 设备 / 设置 / 诊断三页（UI-D，需求 FR-11）：
@@ -295,6 +296,7 @@ B 是语义层改动，搜索/上下文/未读都要按它索引，越晚越贵�
 - 2026-12-06 UI-B 时间线模型：段分隔成为列表项（`TimelineItem`），引擎补 segment 字段；会话列表改 reverse 贴底；65 tests
 - 2026-12-06 UI-A 主题基线：`theme.dart` 令牌 + 深浅两套；气泡/状态色/FAB/SnackBar 对齐设计，模拟器深浅各验一遍
 - 2026-12-06 需求 v0.7（FR-11 三页契约）；设备页可起本地别名、设置页可改本机名、新增诊断页 + 内存日志环形缓冲（`diag.get`/`diag.log`），Windows 逐页截图核对；71 tests
+- 2026-12-06 待收角标统一为 `PendingBadge`（琥珀底 + 上抬偏移 + 9 号字，99+ 收口）；手机底部导航图标 19→22、标签 9.5→10.5、栏高 58→62，选中态改按 state 给色；模拟器截图核对
 
 ## 10. 维护规则
 

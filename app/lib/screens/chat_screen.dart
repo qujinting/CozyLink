@@ -268,9 +268,8 @@ class _ChatScreenState extends State<ChatScreen> {
               ScaffoldMessenger.of(context)
                   .showSnackBar(SnackBar(content: Text(msg)));
             },
-            icon: Badge(
-              isLabelVisible: widget.state.pendingCountFor(widget.space.id) > 0,
-              label: Text('${widget.state.pendingCountFor(widget.space.id)}'),
+            icon: PendingBadge(
+              count: widget.state.pendingCountFor(widget.space.id),
               child: const Icon(Icons.download_for_offline_outlined),
             ),
           ),

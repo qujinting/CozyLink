@@ -109,13 +109,26 @@ class _CozyShellState extends State<CozyShell> {
       },
       bottomNavigationBar: NavigationBarTheme(
         data: NavigationBarThemeData(
-          height: 58,
+          height: 62,
           backgroundColor: t.surface,
           indicatorColor: t.mossSoft,
-          labelTextStyle: WidgetStatePropertyAll(
-            TextStyle(fontSize: 9.5, fontWeight: FontWeight.w600, color: t.ink3),
+          labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+          // 选中态必须自己给色：`WidgetStatePropertyAll` 会把选中图标也刷成 ink3
+          labelTextStyle: WidgetStateProperty.resolveWith(
+            (states) => TextStyle(
+              fontSize: 10.5,
+              fontWeight: states.contains(WidgetState.selected)
+                  ? FontWeight.w700
+                  : FontWeight.w600,
+              color: states.contains(WidgetState.selected) ? t.mossInk : t.ink3,
+            ),
           ),
-          iconTheme: WidgetStatePropertyAll(IconThemeData(size: 19, color: t.ink3)),
+          iconTheme: WidgetStateProperty.resolveWith(
+            (states) => IconThemeData(
+              size: 22,
+              color: states.contains(WidgetState.selected) ? t.moss : t.ink3,
+            ),
+          ),
         ),
         child: NavigationBar(
           selectedIndex: _tab,
@@ -127,9 +140,8 @@ class _CozyShellState extends State<CozyShell> {
               label: '空间',
             ),
             NavigationDestination(
-              icon: Badge(
-                isLabelVisible: widget.state.pending.isNotEmpty,
-                label: Text('${widget.state.pending.length}'),
+              icon: PendingBadge(
+                count: widget.state.pending.length,
                 child: const Icon(Icons.swap_vert),
               ),
               label: '传输',
@@ -281,12 +293,12 @@ class _CozyShellState extends State<CozyShell> {
                   ),
                   child: Column(
                     children: [
-                      Badge(
-                        isLabelVisible: i == 1 && widget.state.pending.isNotEmpty,
-                        label: Text('${widget.state.pending.length}'),
+                      PendingBadge(
+                        count: i == 1 ? widget.state.pending.length : 0,
+                        offset: const Offset(6, -6),
                         child: Icon(
                           items[i].$1,
-                          size: 19,
+                          size: 20,
                           color: _tab == i ? t.moss : t.ink3,
                         ),
                       ),

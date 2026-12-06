@@ -637,7 +637,7 @@ LayoutBuilder(builder: (ctx, c) {
         <tr><td>段分隔条</td><td class="mono">Row(Expanded(Divider), Chip, Expanded(Divider))</td><td>文案「以下为 X 在 T 独立记录」，琥珀底</td></tr>
         <tr><td>附件卡</td><td class="mono">Row + LinearProgressIndicator(minHeight: 3)</td><td>进度取 <span class="mono">TransferProgress.fraction</span>；total==0 显示「连接中…」</td></tr>
         <tr><td>码牌</td><td class="mono">Container + 自绘 DashedBorderPainter</td><td>字距 1.4，等宽字体，右侧复制按钮 26×26</td></tr>
-        <tr><td>手机底部导航</td><td class="mono">NavigationBar(height: 58)</td><td>覆盖 labelTextStyle 到 9.5，图标 19，不要默认 12sp 标签</td></tr>
+        <tr><td>手机底部导航</td><td class="mono">NavigationBar(height: 62)</td><td>图标 22、标签 10.5（原 19 / 9.5 太小，且被待收角标压住）；选中态要按 state 给色，别用 WidgetStatePropertyAll 一把梭</td></tr>
         <tr><td>Toast</td><td class="mono">ScaffoldMessenger.showSnackBar</td><td>圆角 99、深墨底、贴底 26，不要默认方形 SnackBar</td></tr>
         <tr><td>空态</td><td class="mono">Center + Text(两行)</td><td>不画插画，文案要解释「为什么现在没有」</td></tr>
       </tbody>
